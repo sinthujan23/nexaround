@@ -6,7 +6,7 @@ every request. Rules live in app/services/feedback_service.py.
 """
 import asyncio
 import uuid
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Header, UploadFile
 from pydantic import BaseModel, Field
@@ -51,6 +51,9 @@ class SurveyAnswerIn(BaseModel):
     price_range: Optional[str] = Field(default=None, max_length=8)
     why_not: List[str] = Field(default_factory=list, max_length=8)
     comment: Optional[str] = Field(default=None, max_length=2000)
+    # {question key: answer} for the round's extra questions; left out by app
+    # versions from before extra questions.
+    extra_answers: Optional[Dict[str, Any]] = None
 
 
 @router.post("/feedback/screenshots")
@@ -132,5 +135,6 @@ async def survey_answer(
         db, user, round_id, nps=data.nps, features=data.features, build_next=data.build_next,
         build_next_other=data.build_next_other, would_pay=data.would_pay, price_range=data.price_range,
         why_not=data.why_not, comment=data.comment, app_version=x_app_version, platform=x_platform,
+        extra_answers=data.extra_answers,
     )
     return {"ok": True}

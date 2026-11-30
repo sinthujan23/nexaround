@@ -94,6 +94,10 @@ class SurveyRound(Base):
     is_open: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # [{key, label, icon}] — "What should we build next?" choices, in order.
     build_next_options: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    # Up to 3 of the team's own questions for this round, asked after "Would
+    # you pay?": [{key, text, type (one|many|rating|yesno|text), required,
+    # options: [{key, label}] (one/many), low/high labels (rating)}].
+    extra_questions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
@@ -120,6 +124,9 @@ class SurveyResponse(Base):
     price_range: Mapped[str] = mapped_column(String(8), nullable=True)  # lt2 | 2to5 | 5to8 | 8to12 | gt12
     why_not: Mapped[list] = mapped_column(ARRAY(String(16)), nullable=False, default=list)
     comment: Mapped[str] = mapped_column(Text, nullable=True)
+    # {question key: answer}: an option key (one), option keys (many), 1–5
+    # (rating), "yes"/"no" (yesno) or text. Unanswered optional ones are absent.
+    extra_answers: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     app_version: Mapped[str] = mapped_column(String(32), nullable=True)
     platform: Mapped[str] = mapped_column(String(16), nullable=True)
     country: Mapped[str] = mapped_column(String(2), nullable=True)

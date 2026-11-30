@@ -268,6 +268,7 @@ def round_for_app(r: SurveyRound) -> dict:
             {"key": o.get("key"), "label": o.get("label"), "icon": o.get("icon") or "lightbulb"}
             for o in (r.build_next_options or [])
         ],
+        "extra_questions": r.extra_questions or [],
     }
 
 
@@ -328,9 +329,10 @@ async def answer(
     db: AsyncSession, user: User, round_id: uuid.UUID, *, nps: int, features: list[str],
     build_next: list[str], build_next_other: Optional[str], would_pay: str,
     price_range: Optional[str], why_not: list[str], comment: Optional[str],
-    app_version: Optional[str], platform: Optional[str],
+    app_version: Optional[str], platform: Optional[str], extra_answers: Optional[dict] = None,
 ) -> SurveyResponse:
     r = await _round_or_404(db, round_id, must_be_open=True)
+    extra = clean_extra_answers(r.extra_questions or [], extra_answers)
     if not isinstance(nps, int) or not 0 <= nps <= 10:
         raise HTTPException(status_code=400, detail="Pick a number from 0 to 10.")
     if would_pay not in WOULD_PAY:
@@ -356,7 +358,7 @@ async def answer(
         features=[f for f in dict.fromkeys(features or []) if f in SURVEY_FEATURES],
         build_next=picks, build_next_other=_short(build_next_other, 300),
         would_pay=would_pay, price_range=price_range, why_not=why_not,
-        comment=_short(comment, 2000),
+        comment=_short(comment, 2000), extra_answers=extra,
         app_version=_short(app_version, 32), platform=_short(platform, 16),
         country=await _country(db, user.id),
     )
@@ -415,6 +417,148 @@ async def close_other_rounds(db: AsyncSession, keep_id: uuid.UUID) -> None:
     )).scalars().all()
     for o in others:
         o.is_open = False
+
+
+# ── Extra questions (the team's own, per round) ───────────────────────────
+
+EXTRA_TYPES = ("one", "many", "rating", "yesno", "text")
+MAX_EXTRA_QUESTIONS = 3
+MAX_EXTRA_OPTIONS = 10
+EXTRA_TEXT_MAX = 300
+YES_NO = ("yes", "no")
+
+
+def _extra_choices(options: list[dict], existing: list[dict], locked: bool) -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for o in options or []:
+        label = (o.get("label") or "").strip()[:60]
+        if not label:
+            continue
+        key = (o.get("key") or "").strip()[:40] or slug(label)
+        base, n = key, 2
+        while key in seen:
+            key = f"{base[:37]}_{n}"
+            n += 1
+        seen.add(key)
+        out.append({"key": key, "label": label})
+    if locked and any(e.get("key") not in seen for e in existing or []):
+        raise HTTPException(
+            status_code=400,
+            detail="This survey has answers, so choices can't be removed. You can rename them or add new ones.",
+        )
+    if len(out) > MAX_EXTRA_OPTIONS:
+        raise HTTPException(status_code=400, detail=f"Up to {MAX_EXTRA_OPTIONS} choices per question.")
+    return out
+
+
+def normalise_extra_questions(questions: list[dict], existing: list[dict], answered: bool) -> list[dict]:
+    """A round's extra questions. Keys stay stable (the editor sends them
+    back), so answers keep pointing at the right question and choice. Once the
+    round has answers, a question can be reworded and get new choices, but it
+    can't be removed, change its answer type or lose a choice."""
+    old = {q.get("key"): q for q in existing or []}
+    out: list[dict] = []
+    seen: set[str] = set()
+    for q in questions or []:
+        text = (q.get("text") or "").strip()[:140]
+        if not text:
+            continue
+        qtype = q.get("type")
+        if qtype not in EXTRA_TYPES:
+            raise HTTPException(status_code=400, detail="Pick an answer type for every extra question.")
+        key = (q.get("key") or "").strip()[:40] or f"q_{slug(text)[:30]}"
+        base, n = key, 2
+        while key in seen:
+            key = f"{base[:36]}_{n}"
+            n += 1
+        seen.add(key)
+        prev = old.get(key)
+        locked = answered and prev is not None
+        if locked and prev.get("type") != qtype:
+            raise HTTPException(
+                status_code=400, detail="This survey has answers, so a question's answer type can't change.")
+        item = {"key": key, "text": text, "type": qtype, "required": bool(q.get("required"))}
+        if qtype in ("one", "many"):
+            item["options"] = _extra_choices(q.get("options") or [], (prev or {}).get("options") or [], locked)
+            if len(item["options"]) < 2:
+                raise HTTPException(status_code=400, detail=f"“{text[:50]}” needs at least 2 choices.")
+        elif qtype == "rating":
+            item["low"] = (q.get("low") or "").strip()[:24] or "Poor"
+            item["high"] = (q.get("high") or "").strip()[:24] or "Great"
+        out.append(item)
+    if answered and any(k not in seen for k in old):
+        raise HTTPException(
+            status_code=400,
+            detail="This survey has answers, so extra questions can't be removed. You can reword them.",
+        )
+    if len(out) > MAX_EXTRA_QUESTIONS:
+        raise HTTPException(status_code=400, detail=f"Up to {MAX_EXTRA_QUESTIONS} extra questions.")
+    return out
+
+
+def clean_extra_answers(questions: list[dict], raw: Optional[dict]) -> dict:
+    """Checks the answers to a round's extra questions. Apps from before extra
+    questions send nothing (None): their explorers never saw them, so nothing
+    is required of them."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=400, detail="Extra answers are not readable.")
+    out: dict = {}
+    for q in questions or []:
+        k, t, v = q.get("key"), q.get("type"), raw.get(q.get("key"))
+        val = None
+        if t == "one":
+            keys = {o.get("key") for o in q.get("options") or []}
+            val = v if isinstance(v, str) and v in keys else None
+        elif t == "many":
+            keys = [o.get("key") for o in q.get("options") or []]
+            if isinstance(v, list):
+                val = [x for x in dict.fromkeys(v) if isinstance(x, str) and x in keys] or None
+        elif t == "rating":
+            val = v if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 5 else None
+        elif t == "yesno":
+            val = v if v in YES_NO else None
+        elif t == "text":
+            val = (v.strip()[:EXTRA_TEXT_MAX] if isinstance(v, str) else "") or None
+        if val is None:
+            if q.get("required"):
+                raise HTTPException(status_code=400, detail=f"Please answer: “{(q.get('text') or '')[:60]}”")
+            continue
+        out[k] = val
+    return out
+
+
+def extra_results(questions: list[dict], rows: list) -> list[dict]:
+    """One result per extra question, over the answers that include it."""
+    out = []
+    for q in questions or []:
+        k, t = q.get("key"), q.get("type")
+        given = [(x, (x.extra_answers or {}).get(k)) for x in rows]
+        given = [(x, v) for x, v in given if v is not None]
+        m = len(given)
+        item = {"key": k, "text": q.get("text"), "type": t, "required": bool(q.get("required")), "answers": m}
+        if t in ("one", "many"):
+            opts = []
+            for o in q.get("options") or []:
+                c = sum(1 for _, v in given if (v == o["key"] if t == "one" else o["key"] in (v or [])))
+                opts.append({"key": o["key"], "label": o["label"], "count": c, "pct": _pct(c, m)})
+            item["options"] = opts
+        elif t == "rating":
+            dist = {s: sum(1 for _, v in given if v == s) for s in range(1, 6)}
+            item["average"] = round(sum(v for _, v in given) / m, 1) if m else None
+            item["stars"] = [{"stars": s, "count": dist[s], "pct": _pct(dist[s], m)} for s in range(5, 0, -1)]
+            item["low"], item["high"] = q.get("low"), q.get("high")
+        elif t == "yesno":
+            yes = sum(1 for _, v in given if v == "yes")
+            item["yes"], item["no"] = yes, m - yes
+            item["yes_pct"] = _pct(yes, m)
+        elif t == "text":
+            latest = sorted(given, key=lambda xv: xv[0].created_at, reverse=True)[:200]
+            item["texts"] = [{"user_id": x.user_id, "text": v, "at": x.created_at.isoformat()} for x, v in latest]
+        out.append(item)
+    return out
 
 
 # ── Admin side: results ────────────────────────────────────────────────────
@@ -512,6 +656,7 @@ async def _summary(db: AsyncSession, r: SurveyRound) -> dict:
         "quick": quick,
         "quick_good_pct": _pct(q_good, q_all),
         "quick_count": q_all,
+        "extra": extra_results(r.extra_questions or [], rows),
         "_rows": rows,
     }
 
@@ -539,14 +684,18 @@ async def results(db: AsyncSession, round_id: uuid.UUID) -> dict:
                 "features": {f["key"]: f["pct"] for f in p["features"]},
             }
 
-    # Comments, newest first, with who wrote them.
+    # Comments and typed extra answers, newest first, with who wrote them.
     commented = sorted((x for x in rows if x.comment), key=lambda x: x.created_at, reverse=True)[:100]
+    writers = {x.user_id for x in commented}
+    for q in cur["extra"]:
+        writers.update(t["user_id"] for t in q.get("texts", []))
     names = {}
-    if commented:
-        users = (await db.execute(select(User.id, User.display_name).where(
-            User.id.in_([x.user_id for x in commented])
-        ))).all()
+    if writers:
+        users = (await db.execute(select(User.id, User.display_name).where(User.id.in_(list(writers))))).all()
         names = {u.id: u.display_name for u in users}
+    for q in cur["extra"]:
+        for t in q.get("texts", []):
+            t["name"] = names.get(t.pop("user_id")) or "Explorer"
     cur["comments"] = [{
         "name": names.get(x.user_id) or "Explorer", "country": x.country, "nps": x.nps,
         "would_pay": x.would_pay, "text": x.comment, "at": x.created_at.isoformat(),
@@ -578,7 +727,8 @@ def round_admin(r: SurveyRound, answers: int) -> dict:
     return {
         "id": str(r.id), "name": r.name, "starts_at": r.starts_at.isoformat(), "ends_at": r.ends_at.isoformat(),
         "is_open": r.is_open, "state": state, "answers": answers,
-        "build_next_options": r.build_next_options or [], "created_at": r.created_at.isoformat(),
+        "build_next_options": r.build_next_options or [], "extra_questions": r.extra_questions or [],
+        "created_at": r.created_at.isoformat(),
     }
 
 

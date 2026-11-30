@@ -145,3 +145,78 @@ def test_team_member_with_the_area_gets_in(monkeypatch):
     monkeypatch.setattr(admin, "live_member", member)
     user = asyncio.run(admin.allow_team(creator_auth.FEEDBACK)(SimpleNamespace(), "Bearer x"))
     assert user.name == "Kim" and not user.is_admin
+
+
+# ── Extra questions (2026-11-30) ───────────────────────────────────────────
+
+def _q(**kw):
+    base = {"text": "Which country next?", "type": "one",
+            "options": [{"label": "Sri Lanka"}, {"label": "India"}], "required": True}
+    base.update(kw)
+    return base
+
+
+def test_extra_questions_get_stable_keys_and_rating_labels():
+    out = fb.normalise_extra_questions(
+        [_q(), {"text": "How easy was planning?", "type": "rating", "low": "Hard", "high": "Easy"},
+         {"text": "  ", "type": "text"}], [], False)
+    assert [q["type"] for q in out] == ["one", "rating"]  # blank text dropped
+    assert out[0]["key"] == "q_which_country_next"
+    assert [o["key"] for o in out[0]["options"]] == ["sri_lanka", "india"]
+    assert (out[1]["low"], out[1]["high"]) == ("Hard", "Easy")
+    again = fb.normalise_extra_questions([dict(out[0], text="Where will you go next?"), out[1]], out, True)
+    assert again[0]["key"] == out[0]["key"]  # rewording keeps the key
+
+
+def test_extra_questions_limits_and_locks():
+    with pytest.raises(HTTPException):
+        fb.normalise_extra_questions([_q(text=f"Q{i}") for i in range(4)], [], False)
+    with pytest.raises(HTTPException):  # a choice question needs 2 choices
+        fb.normalise_extra_questions([_q(options=[{"label": "Only one"}])], [], False)
+    with pytest.raises(HTTPException):
+        fb.normalise_extra_questions([_q(type="slider")], [], False)
+    saved = fb.normalise_extra_questions([_q()], [], False)
+    with pytest.raises(HTTPException):  # answered: can't remove a question
+        fb.normalise_extra_questions([], saved, True)
+    with pytest.raises(HTTPException):  # answered: can't change the type
+        fb.normalise_extra_questions([dict(saved[0], type="many")], saved, True)
+    with pytest.raises(HTTPException):  # answered: can't drop a choice
+        fb.normalise_extra_questions([dict(saved[0], options=saved[0]["options"][:1] + [{"label": "UAE"}])], saved, True)
+    assert fb.normalise_extra_questions([], saved, False) == []  # no answers yet: free to remove
+
+
+def test_extra_answers_are_checked():
+    qs = fb.normalise_extra_questions([
+        _q(),
+        {"text": "Who with?", "type": "many", "options": [{"label": "Alone"}, {"label": "Family"}]},
+        {"text": "How easy?", "type": "rating", "required": True},
+        {"text": "Recommend?", "type": "yesno"},
+        {"text": "Which city next?", "type": "text"},
+    ][:3], [], False)
+    k1, k2, k3 = (q["key"] for q in qs)
+    assert fb.clean_extra_answers(qs, None) == {}  # older app: nothing asked, nothing required
+    got = fb.clean_extra_answers(qs, {k1: "india", k2: ["family", "family", "nope"], k3: 4, "junk": 1})
+    assert got == {k1: "india", k2: ["family"], k3: 4}
+    with pytest.raises(HTTPException):  # required one missing
+        fb.clean_extra_answers(qs, {k1: "india"})
+    with pytest.raises(HTTPException):  # rating out of range counts as missing
+        fb.clean_extra_answers(qs, {k1: "india", k3: 9})
+    yn = fb.normalise_extra_questions([{"text": "Recommend?", "type": "yesno"},
+                                       {"text": "Which city?", "type": "text"}], [], False)
+    assert fb.clean_extra_answers(yn, {yn[0]["key"]: "yes", yn[1]["key"]: "  Kyoto  "}) == \
+        {yn[0]["key"]: "yes", yn[1]["key"]: "Kyoto"}
+
+
+def test_extra_results_count_only_answers_that_include_the_question():
+    qs = fb.normalise_extra_questions([_q(required=False), {"text": "Easy?", "type": "rating"},
+                                       {"text": "Recommend?", "type": "yesno"}], [], False)
+    k1, k2, k3 = (q["key"] for q in qs)
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    rows = [SimpleNamespace(extra_answers={k1: "india", k2: 5, k3: "yes"}, created_at=now, user_id=None),
+            SimpleNamespace(extra_answers={k1: "sri_lanka", k2: 3, k3: "yes"}, created_at=now, user_id=None),
+            SimpleNamespace(extra_answers={}, created_at=now, user_id=None)]  # older app
+    res = {r["key"]: r for r in fb.extra_results(qs, rows)}
+    assert res[k1]["answers"] == 2 and {o["key"]: o["pct"] for o in res[k1]["options"]} == {"sri_lanka": 50, "india": 50}
+    assert res[k2]["average"] == 4.0 and res[k2]["stars"][0] == {"stars": 5, "count": 1, "pct": 50}
+    assert res[k3]["yes_pct"] == 100 and res[k3]["no"] == 0

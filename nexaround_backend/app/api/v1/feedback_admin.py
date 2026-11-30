@@ -160,11 +160,27 @@ class OptionIn(BaseModel):
     icon: Optional[str] = Field(default=None, max_length=40)
 
 
+class ExtraOptionIn(BaseModel):
+    key: Optional[str] = Field(default=None, max_length=40)
+    label: str = Field(default="", max_length=60)
+
+
+class ExtraQuestionIn(BaseModel):
+    key: Optional[str] = Field(default=None, max_length=40)
+    text: str = Field(default="", max_length=140)
+    type: str = Field(max_length=8)  # one | many | rating | yesno | text
+    required: bool = False
+    options: List[ExtraOptionIn] = Field(default_factory=list, max_length=fb.MAX_EXTRA_OPTIONS)
+    low: Optional[str] = Field(default=None, max_length=24)   # rating: what 1 star means
+    high: Optional[str] = Field(default=None, max_length=24)  # rating: what 5 stars mean
+
+
 class RoundIn(BaseModel):
     name: str = Field(min_length=2, max_length=60)
     starts_at: datetime
     ends_at: datetime
     build_next_options: List[OptionIn] = Field(default_factory=list, max_length=15)
+    extra_questions: List[ExtraQuestionIn] = Field(default_factory=list, max_length=fb.MAX_EXTRA_QUESTIONS)
 
 
 class RoundPatch(BaseModel):
@@ -173,6 +189,7 @@ class RoundPatch(BaseModel):
     ends_at: Optional[datetime] = None
     is_open: Optional[bool] = None
     build_next_options: Optional[List[OptionIn]] = Field(default=None, max_length=15)
+    extra_questions: Optional[List[ExtraQuestionIn]] = Field(default=None, max_length=fb.MAX_EXTRA_QUESTIONS)
 
 
 def _check_dates(start: datetime, end: datetime) -> None:
@@ -198,6 +215,7 @@ async def create_round(body: RoundIn, request: Request, _: PanelUser = Depends(a
     r = SurveyRound(
         name=body.name.strip(), starts_at=body.starts_at, ends_at=body.ends_at, is_open=False,
         build_next_options=fb.normalise_options([o.model_dump() for o in body.build_next_options], [], False),
+        extra_questions=fb.normalise_extra_questions([q.model_dump() for q in body.extra_questions], [], False),
     )
     db.add(r)
     await db.commit()
@@ -223,6 +241,9 @@ async def update_round(round_id: uuid.UUID, body: RoundPatch, request: Request,
     if body.build_next_options is not None:
         r.build_next_options = fb.normalise_options(
             [o.model_dump() for o in body.build_next_options], r.build_next_options or [], answers > 0)
+    if body.extra_questions is not None:
+        r.extra_questions = fb.normalise_extra_questions(
+            [q.model_dump() for q in body.extra_questions], r.extra_questions or [], answers > 0)
     if body.is_open is not None:
         if body.is_open:
             if not r.build_next_options:

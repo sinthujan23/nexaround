@@ -35,7 +35,18 @@ class _SurveySheet extends StatefulWidget {
 }
 
 class _SurveySheetState extends State<_SurveySheet> {
-  static const _questions = 5;
+  /// The round's extra questions come after "Would you pay?" (step 4) and
+  /// before "Anything else?", which is always last.
+  List<SurveyExtraQuestion> get _extras => widget.round.extraQuestions;
+  int get _questions => widget.round.questionCount;
+
+  SurveyExtraQuestion? _extraAt(int step) {
+    final i = step - 5;
+    return i >= 0 && i < _extras.length ? _extras[i] : null;
+  }
+
+  /// One controller per "Short text" extra question, kept across steps.
+  final Map<String, TextEditingController> _extraText = {};
   final _service = FeedbackService();
   final _a = SurveyAnswer();
   final _other = TextEditingController();
@@ -57,17 +68,22 @@ class _SurveySheetState extends State<_SurveySheet> {
     _other.dispose();
     _comment.dispose();
     _commentFocus.dispose();
+    for (final c in _extraText.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
   /// showSurveySheet snoozes the survey when it closes unanswered.
   void _later() => Navigator.pop(context);
 
-  bool get _canGoOn => switch (_step) {
-        1 => _a.nps != null,
-        4 => _a.wouldPay != null && (_a.wouldPay == 'no' || _a.priceRange != null),
-        _ => true,
-      };
+  bool get _canGoOn {
+    if (_step == 1) return _a.nps != null;
+    if (_step == 4) return _a.wouldPay != null && (_a.wouldPay == 'no' || _a.priceRange != null);
+    final q = _extraAt(_step);
+    if (q != null && q.required) return _a.extra.containsKey(q.key);
+    return true;
+  }
 
   Future<void> _next() async {
     FocusScope.of(context).unfocus();
@@ -250,14 +266,22 @@ class _SurveySheetState extends State<_SurveySheet> {
         ],
       );
 
-  /// One question's screen (steps 1–5).
-  Widget _content() => switch (_step) {
-        1 => _nps(),
-        2 => _features(),
-        3 => _buildNext(),
-        4 => _pay(),
-        _ => _commentStep(),
-      };
+  /// One question's screen: the 4 standard ones, the round's extra
+  /// questions, then "Anything else?".
+  Widget _content() {
+    switch (_step) {
+      case 1:
+        return _nps();
+      case 2:
+        return _features();
+      case 3:
+        return _buildNext();
+      case 4:
+        return _pay();
+    }
+    final q = _extraAt(_step);
+    return q != null ? _extraStep(q) : _commentStep();
+  }
 
   /// A selectable tile used for features and "why not": a round icon and a
   /// one-line label that shrinks rather than wrapping.
@@ -403,7 +427,8 @@ class _SurveySheetState extends State<_SurveySheet> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Column(children: [
-            bullet(Icons.timer_rounded, 'About 1 minute · 5 questions'),
+            bullet(Icons.timer_rounded,
+                _extras.isEmpty ? 'About 1 minute · 5 questions' : 'About 2 minutes · $_questions questions'),
             bullet(Icons.lock_rounded, 'Only our team sees answers'),
             bullet(Icons.event_repeat_rounded, 'We ask once every 3 months'),
           ]),
@@ -739,6 +764,187 @@ class _SurveySheetState extends State<_SurveySheet> {
     ];
   }
 
+  // ── Extra questions (the team's own, per survey) ────────────────────────
+
+  Widget _extraStep(SurveyExtraQuestion q) {
+    final v = _a.extra[q.key];
+    final picked = v is List ? v.length : 0;
+    final hint = [
+      if (q.type == 'one') 'Pick one',
+      if (q.type == 'many') 'Pick as many as you like${picked > 0 ? ' · $picked picked' : ''}',
+      if (!q.required) 'Optional',
+    ].join(' · ');
+    final List<Widget> body = switch (q.type) {
+      'one' => [
+          for (final (key, label) in q.options)
+            _choiceRow(label: label, on: v == key, onTap: () => setState(() => _a.extra[q.key] = key)),
+        ],
+      'many' => [
+          for (final (key, label) in q.options)
+            _choiceRow(label: label, on: v is List && v.contains(key), check: true, onTap: () => _toggleMany(q.key, key)),
+        ],
+      'rating' => [_stars(q, v is int ? v : null)],
+      'yesno' => [_yesNo(q, v is String ? v : null)],
+      _ => [
+          _ExtraTextBox(
+            controller: _extraText.putIfAbsent(q.key, () => TextEditingController(text: v is String ? v : '')),
+            hint: 'Your answer…',
+            onChanged: (text) => setState(() {
+              final t = text.trim();
+              if (t.isEmpty) {
+                _a.extra.remove(q.key);
+              } else {
+                _a.extra[q.key] = t;
+              }
+            }),
+          ),
+        ],
+    };
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [_question(q.text, hint.isEmpty ? null : hint), ...body],
+      ),
+    );
+  }
+
+  void _toggleMany(String qKey, String option) => setState(() {
+        final cur = <String>[for (final x in (_a.extra[qKey] as List?) ?? const []) x as String];
+        if (!cur.remove(option)) cur.add(option);
+        if (cur.isEmpty) {
+          _a.extra.remove(qKey);
+        } else {
+          _a.extra[qKey] = cur;
+        }
+      });
+
+  /// A radio (or, with [check], tick-box) row.
+  Widget _choiceRow({required String label, required bool on, required VoidCallback onTap, bool check = false}) {
+    final icon = check
+        ? (on ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded)
+        : (on ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded);
+    return Semantics(
+      button: true,
+      selected: on,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          margin: const EdgeInsets.only(bottom: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          decoration: BoxDecoration(
+            color: on ? FeedbackVocab.tint : Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: on ? FeedbackVocab.teal : FeedbackUi.line, width: 1.5),
+          ),
+          child: Row(children: [
+            Icon(icon, size: 22, color: on ? FeedbackVocab.teal : const Color(0xFFC9D3D2)),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Text(label,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: on ? FontWeight.w700 : FontWeight.w600,
+                    color: on ? FeedbackVocab.tealDark : FeedbackUi.ink,
+                  )),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  /// Five big stars; the team's words for 1 and 5 stars under the ends.
+  Widget _stars(SurveyExtraQuestion q, int? n) {
+    return Column(
+      children: [
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            for (var i = 1; i <= 5; i++)
+              Semantics(
+                button: true,
+                selected: n == i,
+                label: '$i of 5',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _a.extra[q.key] = i),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: AnimatedScale(
+                      scale: n == i ? 1.12 : 1,
+                      duration: const Duration(milliseconds: 150),
+                      child: Icon(Icons.star_rounded,
+                          size: 50, color: n != null && i <= n ? const Color(0xFFF5B300) : const Color(0xFFE3EAE9)),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Row(children: [
+            Flexible(
+              child: Text(q.low,
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5, color: FeedbackUi.mute)),
+            ),
+            const Spacer(),
+            Flexible(
+              child: Text(q.high,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(fontSize: 12.5, color: FeedbackUi.mute)),
+            ),
+          ]),
+        ),
+        if (n != null) ...[
+          const SizedBox(height: 16),
+          Text('$n of 5${n == 1 ? ' · ${q.low}' : n == 5 ? ' · ${q.high}' : ''}',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: FeedbackVocab.tealDark)),
+        ],
+      ],
+    );
+  }
+
+  Widget _yesNo(SurveyExtraQuestion q, String? v) {
+    Widget tile(String key, IconData icon, String label, Color color) {
+      final on = v == key;
+      return Expanded(
+        child: Semantics(
+          button: true,
+          selected: on,
+          child: GestureDetector(
+            onTap: () => setState(() => _a.extra[q.key] = key),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              decoration: BoxDecoration(
+                color: on ? color.withValues(alpha: 0.08) : Colors.white,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: on ? color : FeedbackUi.line, width: on ? 2 : 1.5),
+              ),
+              child: Column(children: [
+                Icon(icon, size: 34, color: color),
+                const SizedBox(height: 6),
+                Text(label, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: FeedbackUi.ink)),
+              ]),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(children: [
+      tile('yes', Icons.thumb_up_rounded, 'Yes', const Color(0xFF10B981)),
+      const SizedBox(width: 10),
+      tile('no', Icons.thumb_down_rounded, 'No', const Color(0xFFEF4444)),
+    ]);
+  }
+
   // ── Q5: anything else ───────────────────────────────────────────────────
 
   Widget _commentStep() {
@@ -800,5 +1006,75 @@ class _SurveySheetState extends State<_SurveySheet> {
           ]),
         ),
       ]);
+  }
+}
+
+/// A "Short text" extra question's box: one clean box (no theme box inside),
+/// teal while typing, with a 300-character count.
+class _ExtraTextBox extends StatefulWidget {
+  const _ExtraTextBox({required this.controller, required this.hint, required this.onChanged});
+  final TextEditingController controller;
+  final String hint;
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_ExtraTextBox> createState() => _ExtraTextBoxState();
+}
+
+class _ExtraTextBoxState extends State<_ExtraTextBox> {
+  static const _max = 300;
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final focused = _focus.hasFocus;
+    return GestureDetector(
+      onTap: _focus.requestFocus,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        constraints: const BoxConstraints(minHeight: 130),
+        padding: const EdgeInsets.fromLTRB(15, 14, 15, 10),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: focused ? FeedbackVocab.teal : FeedbackUi.line, width: 1.5),
+          boxShadow: focused ? [BoxShadow(color: FeedbackVocab.teal.withValues(alpha: 0.10), spreadRadius: 4)] : null,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            TextField(
+              controller: widget.controller,
+              focusNode: _focus,
+              minLines: 4,
+              maxLines: 8,
+              maxLength: _max,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: FeedbackUi.plainInput(widget.hint),
+              style: const TextStyle(fontSize: 15, height: 1.45, color: FeedbackUi.ink),
+              onChanged: widget.onChanged,
+            ),
+            const SizedBox(height: 4),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: widget.controller,
+              builder: (_, v, __) =>
+                  Text('${v.text.length} / $_max', style: const TextStyle(fontSize: 12, color: FeedbackUi.mute)),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

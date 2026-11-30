@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../api';
 import {
-  ArrowDownIcon, ArrowUpIcon, BarChartIcon, CalendarIcon, CheckCircleIcon, CreditCardIcon, EditIcon,
-  GridIcon, MessageCircleIcon, PlusIcon, QuoteIcon, ThumbsUpIcon, TrashIcon, UsersIcon, WrenchIcon,
+  AlertCircleIcon, ArrowDownIcon, ArrowUpIcon, BarChartIcon, CalendarIcon, CheckCircleIcon, CheckSquareIcon,
+  ChevronDownIcon, CreditCardIcon, EditIcon, GridIcon, MessageCircleIcon, PlusIcon, QuoteIcon, RadioIcon,
+  StarIcon, TextLinesIcon, ThumbsUpIcon, TrashIcon, UsersIcon, WrenchIcon,
 } from '../components/Icons';
-import { Drawer } from '../components/Kit';
+import { Drawer, Switch } from '../components/Kit';
 import { FEATURE_LABELS, formatDate } from '../feedbackShared';
 
-// The quarterly survey: results per round, and the rounds themselves. The
-// questions are fixed (so quarters compare); the team edits only each round's
-// "What should we build next?" options.
+// The quarterly survey: results per round, and the rounds themselves. The 5
+// standard questions are fixed (so quarters compare); per round the team edits
+// the "What should we build next?" options and up to 3 extra questions of its
+// own (2026-11-30), asked after "Would you pay?".
 
 const TZ_OFFSET = '+05:30'; // Asia/Colombo, like every date in the panel
 
@@ -17,6 +19,18 @@ const PRICE_LABELS = { lt2: 'Under $2', '2to5': '$2 – $5', '5to8': '$5 – $8'
 const WHY_LABELS = { free_apps: 'Free apps do this', travel_rarely: 'I travel rarely', too_expensive: 'Too expensive', other: 'Other' };
 const PLAN_LABELS = { voyager: 'Voyager', globetrotter: 'Globetrotter' };
 const QUICK_LABELS = { odyssey: 'Odyssey', city_guides: 'City Guides', walking_challenge: 'Walking Challenge' };
+
+// Extra question answer types (feedback_service.EXTRA_TYPES).
+const EXTRA_TYPES = [
+  { key: 'one', label: 'One choice', Icon: RadioIcon },
+  { key: 'many', label: 'Several choices', Icon: CheckSquareIcon },
+  { key: 'rating', label: 'Rating 1–5', Icon: StarIcon },
+  { key: 'yesno', label: 'Yes / No', Icon: ThumbsUpIcon },
+  { key: 'text', label: 'Short text', Icon: TextLinesIcon },
+];
+const MAX_EXTRA = 3;
+const MAX_EXTRA_CHOICES = 10;
+const hasChoices = (type) => type === 'one' || type === 'many';
 
 // What the team may give a "build next" option; the app draws the matching icon.
 const ICON_LABELS = {
@@ -102,6 +116,62 @@ function Panel({ Icon, color, title, sub, children }) {
       </div>
       {children}
     </div>
+  );
+}
+
+/** One extra question's answers: bars, an average rating, yes/no, or text. */
+function ExtraResult({ q }) {
+  const [all, setAll] = useState(false);
+  const t = EXTRA_TYPES.find((x) => x.key === q.type) || EXTRA_TYPES[0];
+  let body;
+  if (!q.answers) {
+    body = <div className="fb-muted">No answers yet. Only the newest app version asks it.</div>;
+  } else if (hasChoices(q.type)) {
+    body = <Bars color="#007a7c" rows={q.options.map((o) => ({ key: o.key, label: `${o.label} (${o.count})`, pct: o.pct }))} />;
+  } else if (q.type === 'rating') {
+    const full = Math.round(q.average || 0);
+    body = (
+      <>
+        <div className="fb-xq-avg">
+          <span>{q.average}</span>
+          <span className="fb-xq-stars">{[1, 2, 3, 4, 5].map((n) => <StarIcon key={n} size={18} className={n <= full ? 'on' : ''} />)}</span>
+        </div>
+        <Bars color="#f5b300" rows={q.stars.map((st) => ({ key: String(st.stars), label: `${st.stars} ★`, pct: st.pct }))} />
+        <div className="fb-muted" style={{ marginTop: 8 }}>1 ★ = {q.low} · 5 ★ = {q.high}</div>
+      </>
+    );
+  } else if (q.type === 'yesno') {
+    body = (
+      <div className="fb-xq-yn">
+        <div className="fb-xq-donut" style={{ background: `conic-gradient(#007a7c 0 ${q.yes_pct}%, #eef1f5 ${q.yes_pct}% 100%)` }}>
+          <span>{q.yes_pct}%</span>
+        </div>
+        <div className="fb-xq-legend">
+          <div><i style={{ background: '#007a7c' }} />Yes · {q.yes_pct}% ({q.yes})</div>
+          <div><i style={{ background: '#cbd2dc' }} />No · {100 - q.yes_pct}% ({q.no})</div>
+        </div>
+      </div>
+    );
+  } else {
+    const shown = all ? q.texts : q.texts.slice(0, 5);
+    body = (
+      <div className="fb-xq-texts">
+        {shown.map((x, i) => (
+          <div key={i} className="fb-xq-quote">{x.text}<small>{x.name} · {formatDate(x.at)}</small></div>
+        ))}
+        {q.texts.length > 5 && (
+          <button type="button" className="fb-xq-link" onClick={() => setAll((v) => !v)}>
+            {all ? 'Show fewer' : `See all ${q.texts.length}`}
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <Panel Icon={t.Icon} color="#007a7c" title={q.text}
+      sub={`${t.label} · ${q.answers} answer${q.answers === 1 ? '' : 's'}${q.required ? '' : ' · optional'}`}>
+      {body}
+    </Panel>
   );
 }
 
@@ -237,6 +307,12 @@ export function SurveyResults({ notify, onCreate }) {
             </Panel>
           </div>
 
+          {data.extra?.length > 0 && (
+            <div className="fb-panels">
+              {data.extra.map((q) => <ExtraResult key={q.key} q={q} />)}
+            </div>
+          )}
+
           {data.build_next_other.length > 0 && (
             <Panel Icon={MessageCircleIcon} color="#0ea5e9" title={'"Something else" ideas'} sub={`${data.build_next_other.length} written under question 3`}>
               <div className="fb-others">{data.build_next_other.map((t, i) => <span key={i} className="fb-other">{t}</span>)}</div>
@@ -277,7 +353,34 @@ function RoundEditor({ round, onClose, onSaved, notify }) {
   const [end, setEnd] = useState(round ? isoDay(new Date(round.ends_at)) : isoDay(new Date(today.getTime() + 30 * 86400000)));
   const [options, setOptions] = useState(round ? round.build_next_options.map((o) => ({ ...o })) : SUGGESTED_OPTIONS.map((o) => ({ ...o })));
   const [saving, setSaving] = useState(false);
+  const [showChoices, setShowChoices] = useState(false);
+  const [extras, setExtras] = useState(() => (round?.extra_questions || []).map((q) => ({
+    ...q, options: (q.options || []).map((o) => ({ ...o })),
+  })));
   const lockedKeys = new Set(answered ? (round.build_next_options || []).map((o) => o.key) : []);
+  // Once answered, saved extra questions (and their choices) can be reworded, not removed or retyped.
+  const savedExtras = Object.fromEntries(answered ? (round.extra_questions || []).map((q) => [q.key, q]) : []);
+  const lockedChoice = (q, o) => !!(o.key && savedExtras[q.key]?.options?.some((x) => x.key === o.key));
+
+  const setQ = (i, patch) => setExtras((prev) => prev.map((q, j) => (j === i ? { ...q, ...patch } : q)));
+  const moveQ = (i, dir) => setExtras((prev) => {
+    const next = [...prev];
+    const j = i + dir;
+    if (j < 0 || j >= next.length) return prev;
+    [next[i], next[j]] = [next[j], next[i]];
+    return next;
+  });
+  const addQ = () => setExtras((prev) => [...prev, { text: '', type: 'one', required: true, options: [{ label: '' }, { label: '' }] }]);
+  const setType = (i, type) => setExtras((prev) => prev.map((q, j) => {
+    if (j !== i) return q;
+    const options = hasChoices(type) && !(q.options || []).length ? [{ label: '' }, { label: '' }] : q.options || [];
+    return { ...q, type, options };
+  }));
+  const setChoice = (i, k, label) => setExtras((prev) => prev.map((q, j) => (j === i
+    ? { ...q, options: q.options.map((o, m) => (m === k ? { ...o, label } : o)) } : q)));
+  const addChoice = (i) => setExtras((prev) => prev.map((q, j) => (j === i ? { ...q, options: [...q.options, { label: '' }] } : q)));
+  const removeChoice = (i, k) => setExtras((prev) => prev.map((q, j) => (j === i
+    ? { ...q, options: q.options.filter((_, m) => m !== k) } : q)));
 
   const set = (i, patch) => setOptions((prev) => prev.map((o, j) => (j === i ? { ...o, ...patch } : o)));
   const move = (i, dir) => setOptions((prev) => {
@@ -293,12 +396,28 @@ function RoundEditor({ round, onClose, onSaved, notify }) {
     if (!name.trim()) { notify('Give the survey a name.', 'error'); return; }
     if (end <= start) { notify('The end date must be after the start date.', 'error'); return; }
     if (!clean.length) { notify('Add at least one "build next" option.', 'error'); return; }
+    for (const [i, q] of extras.entries()) {
+      if (!q.text?.trim()) { notify(`Write extra question ${i + 1}, or remove it.`, 'error'); return; }
+      if (hasChoices(q.type) && (q.options || []).filter((o) => o.label?.trim()).length < 2) {
+        notify(`Extra question ${i + 1} needs at least 2 choices.`, 'error'); return;
+      }
+    }
     setSaving(true);
     const body = {
       name: name.trim(),
       starts_at: `${start}T00:00:00${TZ_OFFSET}`,
       ends_at: `${end}T23:59:59${TZ_OFFSET}`,
       build_next_options: clean.map((o) => ({ key: o.key || null, label: o.label.trim(), icon: o.icon || 'lightbulb' })),
+      extra_questions: extras.map((q) => ({
+        key: q.key || null,
+        text: q.text.trim(),
+        type: q.type,
+        required: !!q.required,
+        options: hasChoices(q.type)
+          ? q.options.filter((o) => o.label?.trim()).map((o) => ({ key: o.key || null, label: o.label.trim() })) : [],
+        low: q.type === 'rating' ? (q.low || '').trim() || null : null,
+        high: q.type === 'rating' ? (q.high || '').trim() || null : null,
+      })),
     };
     try {
       if (round) await apiPatch(`/admin/survey/rounds/${round.id}`, body);
@@ -315,7 +434,7 @@ function RoundEditor({ round, onClose, onSaved, notify }) {
   return (
     <Drawer
       title={round ? `Edit ${round.name}` : 'New quarterly survey'}
-      subtitle="The 5 questions are always the same. Here you set the dates and the build-next choices."
+      subtitle="The 5 standard questions are always the same. Add up to 3 extra questions for this survey."
       onClose={() => !saving && onClose()}
       onSubmit={(e) => { e.preventDefault(); save(); }}
       footer={(
@@ -341,6 +460,12 @@ function RoundEditor({ round, onClose, onSaved, notify }) {
       </div>
       <div className="form-group">
         <label className="form-label">&ldquo;What should we build next?&rdquo; choices</label>
+        {!showChoices ? (
+          <button type="button" className="fb-collapsed" onClick={() => setShowChoices(true)}>
+            <span><b>{options.filter((o) => o.label?.trim()).length} choices</b> · {options.filter((o) => o.label?.trim()).map((o) => o.label).join(', ')}</span>
+            <span className="fb-xq-link">Edit <ChevronDownIcon size={14} /></span>
+          </button>
+        ) : (<>
         <div className="fb-hint">Explorers pick up to 3, in order. {answered
           ? 'This survey has answers: you can rename or add choices, not remove them.'
           : 'Up to 15. The list below is a starting suggestion — change it freely.'}</div>
@@ -363,6 +488,80 @@ function RoundEditor({ round, onClose, onSaved, notify }) {
             <PlusIcon size={14} /> Add a choice
           </button>
         )}
+        </>)}
+      </div>
+
+      <div className="form-group">
+        <div className="fb-xq-head">
+          <label className="form-label">Extra questions <span className="fb-xq-new">NEW</span></label>
+          <span className="fb-muted">{extras.length} of {MAX_EXTRA}</span>
+        </div>
+        <div className="fb-hint">Shown after &ldquo;Would you pay?&rdquo; and before &ldquo;Anything else?&rdquo;.</div>
+        {extras.map((q, i) => {
+          const locked = !!(q.key && savedExtras[q.key]);
+          return (
+            <div key={q.key || `new-${i}`} className="fb-xq">
+              <div className="fb-xq-top">
+                <span className="fb-xq-num">{i + 1}</span>
+                <b>Extra question</b>
+                <button type="button" className="mbx-icon-btn" onClick={() => moveQ(i, -1)} disabled={i === 0} title="Move up"><ArrowUpIcon size={14} /></button>
+                <button type="button" className="mbx-icon-btn" onClick={() => moveQ(i, 1)} disabled={i === extras.length - 1} title="Move down"><ArrowDownIcon size={14} /></button>
+                <button type="button" className="mbx-icon-btn mbx-delete" onClick={() => setExtras((prev) => prev.filter((_, j) => j !== i))}
+                  disabled={locked} title={locked ? 'Has answers, can’t be removed' : 'Remove'}><TrashIcon size={14} /></button>
+              </div>
+              <input className="form-input" value={q.text} maxLength={140} onChange={(e) => setQ(i, { text: e.target.value })}
+                placeholder="e.g. Which country will you visit next?" aria-label={`Extra question ${i + 1}`} />
+              <div className="fb-xq-types" role="radiogroup" aria-label="Answer type">
+                {EXTRA_TYPES.map((t) => (
+                  <button key={t.key} type="button" role="radio" aria-checked={q.type === t.key}
+                    className={`fb-xq-type${q.type === t.key ? ' on' : ''}`} disabled={locked && q.type !== t.key}
+                    title={locked && q.type !== t.key ? 'Has answers, the type can’t change' : t.label}
+                    onClick={() => setType(i, t.key)}>
+                    <t.Icon size={13} /> {t.label}
+                  </button>
+                ))}
+              </div>
+              {hasChoices(q.type) && (
+                <div className="fb-xq-choices">
+                  {q.options.map((o, k) => (
+                    <div key={o.key || `c-${k}`} className="fb-xq-choice">
+                      <span className={`fb-xq-dot ${q.type}`} />
+                      <input className="form-input" value={o.label} maxLength={60} onChange={(e) => setChoice(i, k, e.target.value)}
+                        placeholder={`Choice ${k + 1}`} />
+                      <button type="button" className="mbx-icon-btn mbx-delete" onClick={() => removeChoice(i, k)}
+                        disabled={lockedChoice(q, o)} title={lockedChoice(q, o) ? 'Has answers, can’t be removed' : 'Remove'}>
+                        <TrashIcon size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {q.type === 'rating' && (
+                <div className="fb-xq-rating">
+                  <label>1 ★ means<input className="form-input" value={q.low || ''} maxLength={24} placeholder="Poor" onChange={(e) => setQ(i, { low: e.target.value })} /></label>
+                  <label>5 ★ mean<input className="form-input" value={q.high || ''} maxLength={24} placeholder="Great" onChange={(e) => setQ(i, { high: e.target.value })} /></label>
+                </div>
+              )}
+              {q.type === 'yesno' && <div className="fb-muted fb-xq-about">Two big buttons: Yes and No.</div>}
+              {q.type === 'text' && <div className="fb-muted fb-xq-about">One text box, up to 300 characters.</div>}
+              <div className="fb-xq-foot">
+                {hasChoices(q.type) && q.options.length < MAX_EXTRA_CHOICES ? (
+                  <button type="button" className="fb-xq-link" onClick={() => addChoice(i)}><PlusIcon size={14} /> Add a choice</button>
+                ) : <span />}
+                <Switch checked={!!q.required} onChange={(v) => setQ(i, { required: v })} label="Required" />
+              </div>
+            </div>
+          );
+        })}
+        {extras.length < MAX_EXTRA && (
+          <button type="button" className="fb-xq-add" onClick={addQ}>
+            <PlusIcon size={15} /> Add a question ({MAX_EXTRA - extras.length} left)
+          </button>
+        )}
+        <div className="fb-xq-note">
+          <AlertCircleIcon size={15} />
+          <span>Shows in app version 1.0.26 and newer; older versions skip extra questions. Once people have answered, you can fix the wording but not delete a question or change its type.</span>
+        </div>
       </div>
     </Drawer>
   );
@@ -423,9 +622,9 @@ export function SurveySettings({ notify }) {
         <div>
           <b>How the survey reaches explorers</b>
           <ul>
-            <li>While a survey is open, the Home card turns into a &ldquo;Quick survey · 1 min&rdquo; ticket.</li>
+            <li>While a survey is open, the Home &ldquo;Tell us&rdquo; button shows a &ldquo;1&rdquo; and offers &ldquo;Quick survey&rdquo; in its menu.</li>
             <li>It also pops up once after 20 seconds on Home. &ldquo;Later&rdquo; hides it for 3 days; it pops up at most 3 times, never in an account&apos;s first day.</li>
-            <li>Only one survey is open at a time. The 5 questions never change, so quarters can be compared.</li>
+            <li>Only one survey is open at a time. The 5 standard questions never change, so quarters can be compared; each survey can add up to 3 extra questions.</li>
           </ul>
         </div>
         <button type="button" className="btn btn-primary" onClick={() => setEditing({})}><PlusIcon size={15} /> New survey</button>

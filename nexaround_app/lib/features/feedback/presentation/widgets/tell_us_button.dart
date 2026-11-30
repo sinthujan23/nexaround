@@ -159,7 +159,7 @@ class _TellUsButtonState extends State<TellUsButton> with SingleTickerProviderSt
       barrierLabel: 'Close',
       barrierColor: Colors.transparent,
       transitionDuration: const Duration(milliseconds: 220),
-      pageBuilder: (_, __, ___) => _TellUsMenu(withSurvey: round != null),
+      pageBuilder: (_, __, ___) => _TellUsMenu(survey: round),
       transitionBuilder: (_, anim, __, child) => FadeTransition(opacity: anim, child: child),
     );
     if (!mounted || pick == null) return;
@@ -416,8 +416,8 @@ class _Tip extends StatelessWidget {
 /// The quick menu over a dimmed, blurred Home. Pops with the picked type
 /// ('survey' for the survey), or nothing when closed.
 class _TellUsMenu extends StatelessWidget {
-  const _TellUsMenu({required this.withSurvey});
-  final bool withSurvey;
+  const _TellUsMenu({required this.survey});
+  final SurveyRound? survey;
 
   static const _types = ['suggestion', 'improvement', 'problem', 'love'];
 
@@ -427,12 +427,12 @@ class _TellUsMenu extends StatelessWidget {
     const side = (TellUsButton._width - TellUsButton._circle) / 2;
     const closeBottom = TellUsButton.bottom + TellUsButton._height - TellUsButton._circle;
     final items = <Widget>[
-      if (withSurvey)
+      if (survey != null)
         _MenuPill(
           icon: Icons.how_to_vote_rounded,
           color: Colors.white.withValues(alpha: 0.18),
           label: 'Quick survey',
-          sub: '1 min · 5 questions',
+          sub: survey!.lengthLabel,
           survey: true,
           onTap: () => Navigator.pop(context, 'survey'),
         ),

@@ -20,11 +20,59 @@ class SurveyOption {
       );
 }
 
+/// One of the team's own questions for a round (up to 3), asked after
+/// "Would you pay?". [type] is one | many | rating | yesno | text.
+class SurveyExtraQuestion {
+  const SurveyExtraQuestion({
+    required this.key,
+    required this.text,
+    required this.type,
+    required this.required,
+    this.options = const [],
+    this.low = 'Poor',
+    this.high = 'Great',
+  });
+
+  static const types = {'one', 'many', 'rating', 'yesno', 'text'};
+
+  final String key;
+  final String text;
+  final String type;
+  final bool required;
+
+  /// The choices of a one / many question: (key, label).
+  final List<(String, String)> options;
+
+  /// What 1 and 5 stars mean (rating).
+  final String low;
+  final String high;
+
+  factory SurveyExtraQuestion.fromJson(Map<String, dynamic> j) => SurveyExtraQuestion(
+        key: (j['key'] ?? '').toString(),
+        text: (j['text'] ?? '').toString(),
+        type: (j['type'] ?? '').toString(),
+        required: j['required'] == true,
+        options: [
+          for (final o in (j['options'] as List? ?? const []))
+            ((o as Map)['key'].toString(), (o['label'] ?? '').toString()),
+        ],
+        low: (j['low'] ?? 'Poor').toString(),
+        high: (j['high'] ?? 'Great').toString(),
+      );
+}
+
 class SurveyRound {
-  const SurveyRound({required this.id, required this.name, required this.options});
+  const SurveyRound({required this.id, required this.name, required this.options, this.extraQuestions = const []});
   final String id;
   final String name;
   final List<SurveyOption> options;
+  final List<SurveyExtraQuestion> extraQuestions;
+
+  /// The 5 standard questions plus this round's extra ones.
+  int get questionCount => 5 + extraQuestions.length;
+
+  /// "1 min · 5 questions", or "2 min · 7 questions" with extra questions.
+  String get lengthLabel => '${extraQuestions.isEmpty ? 1 : 2} min · $questionCount questions';
 
   factory SurveyRound.fromJson(Map<String, dynamic> j) => SurveyRound(
         id: (j['id'] ?? '').toString(),
@@ -33,6 +81,11 @@ class SurveyRound {
           for (final o in (j['build_next_options'] as List? ?? const []))
             SurveyOption.fromJson((o as Map).cast<String, dynamic>()),
         ],
+        // A type this app doesn't know (a later version's) is left out.
+        extraQuestions: [
+          for (final q in (j['extra_questions'] as List? ?? const []))
+            SurveyExtraQuestion.fromJson((q as Map).cast<String, dynamic>()),
+        ].where((q) => SurveyExtraQuestion.types.contains(q.type) && q.key.isNotEmpty).toList(),
       );
 }
 
@@ -62,6 +115,10 @@ class SurveyAnswer {
   String? priceRange;
   final Set<String> whyNot = <String>{};
   String comment = '';
+
+  /// Answers to the round's extra questions by key: an option key (one),
+  /// option keys (many), 1–5 (rating), "yes"/"no" (yesno) or text.
+  final Map<String, Object> extra = <String, Object>{};
 }
 
 class MyFeedbackItem {
@@ -214,6 +271,9 @@ class FeedbackService {
       if (pays) 'price_range': a.priceRange,
       'why_not': pays ? <String>[] : a.whyNot.toList(),
       if (a.comment.trim().isNotEmpty) 'comment': a.comment.trim(),
+      // Always sent, even empty: it tells the server this app shows extra
+      // questions, so the required ones are checked.
+      'extra_answers': a.extra,
     });
     surveyRevision.value++;
   }
