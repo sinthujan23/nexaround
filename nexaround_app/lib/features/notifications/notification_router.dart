@@ -7,7 +7,7 @@ import 'package:nexaround_app/features/auth/presentation/pages/home_page.dart';
 import 'package:nexaround_app/features/city_tours/presentation/pages/city_tour_page.dart';
 import 'package:nexaround_app/features/experiences/presentation/pages/my_experience_requests_page.dart';
 import 'package:nexaround_app/features/feedback/data/feedback_service.dart';
-import 'package:nexaround_app/features/feedback/presentation/pages/my_feedback_page.dart';
+import 'package:nexaround_app/features/feedback/presentation/pages/feedback_page.dart';
 import 'package:nexaround_app/features/feedback/presentation/widgets/survey_sheet.dart';
 import 'package:nexaround_app/features/explorer_points/data/explorer_points_service.dart';
 import 'package:nexaround_app/features/explorer_points/presentation/pages/explorer_points_page.dart';
@@ -36,7 +36,7 @@ import 'package:nexaround_app/features/vendor_portal/presentation/pages/vendor_p
 /// | vendor_request     | vendor_id, enquiry_id     | vendor portal, that request open   |
 /// | vendor_review      | vendor_id, package_id?    | vendor portal, the package/profile |
 /// | explorer_points    | -                         | My Explorer Points                 |
-/// | feedback_reply     | feedback_id               | My feedback (the team's reply)     |
+/// | feedback_reply     | feedback_id               | the chat with the team (the reply) |
 /// | survey_open        | round_id                  | the survey, if not answered yet    |
 /// | broadcast, other   | -                         | the bell (push taps only)          |
 class NotificationRouter {
@@ -104,10 +104,9 @@ class NotificationRouter {
               packageId: packageId,
               toProfile: packageId == null));
         case FeedbackService.pushType:
-          // The team answered something the traveller sent.
-          unawaited(Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const MyFeedbackPage()),
-          ));
+          // The team answered something the traveller sent: the chat with
+          // the team, where the reply now shows.
+          unawaited(openFeedbackPage(context, source: 'my_feedback'));
         case FeedbackService.surveyPushType:
           // A new survey opened: show it straight away.
           _toHome(context);

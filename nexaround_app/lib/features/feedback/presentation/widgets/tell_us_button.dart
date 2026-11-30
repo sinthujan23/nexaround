@@ -13,10 +13,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// (client, 2026-11-26: the "Your voice" card sits too low on Home for most
 /// explorers to reach it).
 ///
-/// Tapping it opens a quick menu: the quarterly survey while one is waiting
-/// for this explorer, then Suggestion / Improvement / Problem / Love it, each
-/// opening the Feedback page with that choice picked. A one-time tip
-/// introduces it, and an amber "1" shows while a survey is waiting.
+/// Tapping it opens the chat with the NexARound team. Only while a survey is
+/// waiting for this explorer does a small menu ask first: "Quick survey" or
+/// "Message the team" (with "1 new" when the team replied since the chat was
+/// last opened). A one-time tip introduces it, and an amber "1" shows while a
+/// survey is waiting.
 ///
 /// It also brings the survey up by itself once after 20 seconds on Home (the
 /// server decides whether it may: "Later" hides it for 3 days, at most 3
@@ -57,6 +58,7 @@ class _TellUsButtonState extends State<TellUsButton> with SingleTickerProviderSt
   bool _tip = false;
   SurveyState? _survey;
   bool _surveyOpen = false;
+  bool _newReplies = false;
 
   @override
   void initState() {
@@ -90,11 +92,26 @@ class _TellUsButtonState extends State<TellUsButton> with SingleTickerProviderSt
       final s = await _service.currentSurvey();
       if (!mounted) return;
       setState(() => _survey = s);
+      if (s.showTicket) _loadReplies();
       _surveyTimer?.cancel();
       if (s.showTicket && s.autoShow && !_poppedThisRun) _surveyTimer = Timer(_popUpAfter, _maybePopUp);
     } catch (_) {
       // Signed out or offline: no badge and no survey item.
     }
+  }
+
+  /// For "1 new" on the menu's "Message the team" (the menu shows only while
+  /// a survey is waiting, so it is checked only then).
+  Future<void> _loadReplies() async {
+    try {
+      final fresh = await _service.hasNewReplies();
+      if (mounted) setState(() => _newReplies = fresh);
+    } catch (_) {}
+  }
+
+  Future<void> _openChat() async {
+    await openFeedbackPage(context, source: 'tell_us');
+    if (mounted) setState(() => _newReplies = false);
   }
 
   void _maybePopUp() {
@@ -153,20 +170,25 @@ class _TellUsButtonState extends State<TellUsButton> with SingleTickerProviderSt
     _hideTip();
     final s = _survey;
     final round = s != null && s.showTicket ? s.round : null;
+    // No survey waiting: nothing to choose, straight to the chat.
+    if (round == null) {
+      await _openChat();
+      return;
+    }
     final pick = await showGeneralDialog<String>(
       context: context,
       barrierDismissible: true,
       barrierLabel: 'Close',
       barrierColor: Colors.transparent,
       transitionDuration: const Duration(milliseconds: 220),
-      pageBuilder: (_, __, ___) => _TellUsMenu(survey: round),
+      pageBuilder: (_, __, ___) => _TellUsMenu(survey: round, newReplies: _newReplies),
       transitionBuilder: (_, anim, __, child) => FadeTransition(opacity: anim, child: child),
     );
     if (!mounted || pick == null) return;
-    if (pick == 'survey' && round != null) {
+    if (pick == 'survey') {
       await _openSurvey(round);
     } else {
-      await openFeedbackPage(context, type: pick, source: 'tell_us');
+      await _openChat();
     }
   }
 
@@ -413,13 +435,12 @@ class _Tip extends StatelessWidget {
   }
 }
 
-/// The quick menu over a dimmed, blurred Home. Pops with the picked type
-/// ('survey' for the survey), or nothing when closed.
+/// The menu over a dimmed, blurred Home while a survey is waiting. Pops with
+/// 'survey' or 'chat', or nothing when closed.
 class _TellUsMenu extends StatelessWidget {
-  const _TellUsMenu({required this.survey});
-  final SurveyRound? survey;
-
-  static const _types = ['suggestion', 'improvement', 'problem', 'love'];
+  const _TellUsMenu({required this.survey, required this.newReplies});
+  final SurveyRound survey;
+  final bool newReplies;
 
   @override
   Widget build(BuildContext context) {
@@ -427,22 +448,21 @@ class _TellUsMenu extends StatelessWidget {
     const side = (TellUsButton._width - TellUsButton._circle) / 2;
     const closeBottom = TellUsButton.bottom + TellUsButton._height - TellUsButton._circle;
     final items = <Widget>[
-      if (survey != null)
-        _MenuPill(
-          icon: Icons.how_to_vote_rounded,
-          color: Colors.white.withValues(alpha: 0.18),
-          label: 'Quick survey',
-          sub: survey!.lengthLabel,
-          survey: true,
-          onTap: () => Navigator.pop(context, 'survey'),
-        ),
-      for (final k in _types)
-        _MenuPill(
-          icon: FeedbackVocab.type(k).icon,
-          color: FeedbackVocab.type(k).color,
-          label: FeedbackVocab.type(k).label,
-          onTap: () => Navigator.pop(context, k),
-        ),
+      _MenuPill(
+        icon: Icons.how_to_vote_rounded,
+        color: Colors.white.withValues(alpha: 0.18),
+        label: 'Quick survey',
+        sub: survey.lengthLabel,
+        survey: true,
+        onTap: () => Navigator.pop(context, 'survey'),
+      ),
+      _MenuPill(
+        icon: Icons.chat_rounded,
+        color: FeedbackVocab.teal,
+        label: 'Message the team',
+        badge: newReplies ? '1 new' : null,
+        onTap: () => Navigator.pop(context, 'chat'),
+      ),
     ];
     return Material(
       type: MaterialType.transparency,
@@ -469,7 +489,7 @@ class _TellUsMenu extends StatelessWidget {
                   child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                     Text('Tell us',
                         style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: Colors.white)),
-                    Text("What's it about?", style: TextStyle(fontSize: 13.5, color: Colors.white70)),
+                    Text('How can we help?', style: TextStyle(fontSize: 13.5, color: Colors.white70)),
                   ]),
                 ).animate().fadeIn(duration: 200.ms),
                 const SizedBox(height: 14),
@@ -520,6 +540,7 @@ class _MenuPill extends StatelessWidget {
     required this.onTap,
     this.sub,
     this.survey = false,
+    this.badge,
   });
 
   final IconData icon;
@@ -528,6 +549,9 @@ class _MenuPill extends StatelessWidget {
   final String? sub;
   final bool survey;
   final VoidCallback onTap;
+
+  /// A small red count after the label ("1 new").
+  final String? badge;
 
   @override
   Widget build(BuildContext context) {
@@ -569,6 +593,15 @@ class _MenuPill extends StatelessWidget {
                         style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: fg.withValues(alpha: 0.78))),
                   ],
                 ),
+              if (badge != null) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(color: const Color(0xFFEF4444), borderRadius: BorderRadius.circular(99)),
+                  child: Text(badge!,
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white)),
+                ),
+              ],
             ],
           ),
         ),

@@ -1,17 +1,21 @@
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
 import 'package:nexaround_app/features/feedback/data/feedback_service.dart';
 import 'package:nexaround_app/features/feedback/feedback_constants.dart';
-import 'package:nexaround_app/features/feedback/presentation/pages/my_feedback_page.dart';
 import 'package:nexaround_app/features/feedback/presentation/widgets/feedback_ui.dart';
+import 'package:nexaround_app/features/travel_stories/presentation/widgets/official_story_widgets.dart';
 
-/// Opens "Tell us what you want". [source] says where it was opened from
-/// (tell_us, profile, my_feedback, odyssey, city_guides, walking_challenge);
-/// [feature], [refId] and [refLabel] are set when it follows a "Not great"
-/// rating. Without a [type] the type list opens first.
+/// Opens the chat with the NexARound team ("Tell us what you want"). The
+/// chat keeps the explorer's earlier messages and the team's replies, so it is
+/// also where a reply notification lands.
+///
+/// [source] says where it was opened from (tell_us, profile, my_feedback,
+/// odyssey, city_guides, walking_challenge). [type] picks what the next
+/// message is about; [feature], [refId] and [refLabel] are set when it follows
+/// a "Not great" rating.
 Future<void> openFeedbackPage(
   BuildContext context, {
   String? type,
@@ -31,6 +35,8 @@ Future<void> openFeedbackPage(
   ));
 }
 
+/// The chat with the NexARound team (2026-11-30 redesign, replacing the form
+/// and the separate My feedback page).
 class FeedbackPage extends StatefulWidget {
   const FeedbackPage({
     super.key,
@@ -62,52 +68,77 @@ class _FeedbackPageState extends State<FeedbackPage> {
   static const _maxShots = 3;
   static const _maxLength = 5000;
 
+  /// The four quick choices under the greeting; typing without one is "other".
+  static const _quickTypes = ['suggestion', 'improvement', 'problem', 'love'];
+
   final _service = FeedbackService();
   final _text = TextEditingController();
   final _focus = FocusNode();
-  late String _type = widget.initialType ?? 'suggestion';
+  final _scroll = ScrollController();
   final List<_Shot> _shots = [];
-  bool _canReply = true;
+
+  /// Earlier messages, oldest first.
+  List<MyFeedbackItem>? _history;
+  bool _historyFailed = false;
+
+  /// What the next message is about (null: not picked yet).
+  late String? _type = widget.initialType;
+
+  /// A message went out in this visit: thank the explorer, then offer more.
+  bool _justSent = false;
   bool _sending = false;
-  bool _sent = false;
 
   @override
   void initState() {
     super.initState();
     _text.addListener(() => setState(() {}));
     _focus.addListener(() => setState(() {}));
-    // No type picked yet (Profile, My feedback): ask what it's about first,
-    // once the page has slid in.
-    if (widget.initialType == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        Future.delayed(const Duration(milliseconds: 350), () {
-          if (mounted && !_sent) _pickType();
-        });
-      });
-    }
+    _loadHistory();
   }
 
   @override
   void dispose() {
     _text.dispose();
     _focus.dispose();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadHistory() async {
+    try {
+      final items = await _service.mine();
+      if (!mounted) return;
+      setState(() {
+        _history = items.reversed.toList();
+        _historyFailed = false;
+      });
+      // The team's replies are now seen: the Tell us menu drops its "1 new".
+      FeedbackService.markRepliesSeen();
+      _toBottom();
+    } catch (_) {
+      if (mounted) setState(() => _historyFailed = true);
+    }
+  }
+
+  void _toBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.animateTo(_scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+      }
+    });
   }
 
   bool get _uploading => _shots.any((s) => s.name == null && !s.failed);
   bool get _canSend => _text.text.trim().length >= 2 && !_sending && !_uploading;
 
-  Future<void> _pickType() async {
-    FocusScope.of(context).unfocus();
-    final picked = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      // The sheet draws its own bar; the app theme would add a second one.
-      showDragHandle: false,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _TypeSheet(selected: _type),
-    );
-    if (picked != null && mounted) setState(() => _type = picked);
+  void _pickType(String key) {
+    setState(() {
+      _type = key;
+      _justSent = false;
+    });
+    _focus.requestFocus();
+    _toBottom();
   }
 
   Future<void> _addShot() async {
@@ -136,18 +167,24 @@ class _FeedbackPageState extends State<FeedbackPage> {
     setState(() => _sending = true);
     try {
       await _service.send(
-        type: _type,
+        type: _type ?? 'other',
         text: _text.text.trim(),
         screenshots: [for (final s in _shots) if (s.name != null) s.name!],
-        canReply: _canReply,
+        // In a chat the team can always answer: in the app, by push and by email.
+        canReply: true,
         sourceScreen: widget.source,
         feature: widget.feature,
         refId: widget.refId,
         refLabel: widget.refLabel,
       );
       if (!mounted) return;
-      FocusScope.of(context).unfocus();
-      setState(() => _sent = true);
+      _text.clear();
+      setState(() {
+        _shots.clear();
+        _type = null;
+        _justSent = true;
+      });
+      await _loadHistory();
     } catch (e) {
       _say(FeedbackService.errorText(e, 'Your message could not be sent. Please try again.'));
     } finally {
@@ -160,421 +197,514 @@ class _FeedbackPageState extends State<FeedbackPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  void _openMine() =>
-      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MyFeedbackPage()));
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.white,
-      body: SafeArea(child: _sent ? _thanks() : _form()),
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            _header(),
+            Expanded(
+              child: GestureDetector(
+                onTap: () => FocusScope.of(context).unfocus(),
+                child: ListView(
+                  controller: _scroll,
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 16),
+                  children: [..._historyWidgets(), ..._conversationEnd()],
+                ),
+              ),
+            ),
+            _composer(),
+          ],
+        ),
+      ),
     );
   }
 
-  Widget _topBar() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+  // ── Header: our logo, "NexARound team" and the blue verified tick ───────
+
+  Widget _header() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 6, 16, 10),
+      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0xFFEEF2F1)))),
       child: Row(children: [
-        FeedbackCircleButton(
-          icon: Icons.arrow_back_ios_new_rounded,
-          label: 'Back',
-          onTap: () => Navigator.pop(context),
+        FeedbackCircleButton(icon: Icons.arrow_back_ios_new_rounded, label: 'Back', onTap: () => Navigator.pop(context)),
+        const SizedBox(width: 10),
+        Container(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: const Color(0xFFE6ECEB)),
+          ),
+          child: const OfficialAvatar(radius: 20),
         ),
-        const Spacer(),
-        Semantics(
-          button: true,
-          child: GestureDetector(
-            onTap: _openMine,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(color: FeedbackVocab.tint, borderRadius: BorderRadius.circular(99)),
-              child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                Icon(Icons.forum_rounded, size: 17, color: FeedbackVocab.tealDark),
-                SizedBox(width: 6),
-                Text('My feedback',
-                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: FeedbackVocab.tealDark)),
-              ]),
-            ),
+        const SizedBox(width: 10),
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              OfficialName(
+                name: 'NexARound team',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: FeedbackUi.ink),
+              ),
+              SizedBox(height: 1),
+              Text('We read every message',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12.5, color: FeedbackUi.sub)),
+            ],
           ),
         ),
       ]),
     );
   }
 
-  Widget _form() {
-    final kind = FeedbackVocab.type(_type);
-    return Column(
-      children: [
-        _topBar(),
-        Expanded(
-          child: ListView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
-            children: [
-              const Text('Tell us what you want',
-                  style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, letterSpacing: -0.4, height: 1.15, color: FeedbackUi.ink)),
-              const SizedBox(height: 5),
-              const Text('Every message goes straight to our team.',
-                  style: TextStyle(fontSize: 14, color: FeedbackUi.sub, height: 1.4)),
-              if (widget.refLabel != null) ...[
-                const SizedBox(height: 14),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                  decoration: BoxDecoration(color: FeedbackVocab.tint, borderRadius: BorderRadius.circular(12)),
-                  child: Row(children: [
-                    const Icon(Icons.link_rounded, size: 18, color: FeedbackVocab.teal),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text('About: ${widget.refLabel}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: FeedbackVocab.tealDark)),
-                    ),
-                  ]),
-                ),
-              ],
-              const FeedbackSectionLabel("It's about"),
-              _typeCard(kind),
-              FeedbackSectionLabel('Your message', trailing: '${_text.text.length} / $_maxLength'),
-              _textBox(),
-              const FeedbackSectionLabel('Screenshots', trailing: 'optional · up to 3'),
-              _shotsRow(),
-              const SizedBox(height: 16),
-              _replyCard(),
-            ],
+  // ── Earlier messages and the team's replies ──────────────────────────────
+
+  static String _day(DateTime d) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(d.year, d.month, d.day);
+    final diff = today.difference(day).inDays;
+    if (diff == 0) return 'Today';
+    if (diff == 1) return 'Yesterday';
+    return DateFormat(d.year == now.year ? 'd MMM' : 'd MMM yyyy').format(d);
+  }
+
+  static (String, IconData?, Color) _status(String s) => switch (s) {
+        'seen' => ('Seen', Icons.done_all_rounded, FeedbackVocab.teal),
+        'planned' => ('Planned', Icons.event_available_rounded, const Color(0xFF2563EB)),
+        'done' => ('Done', Icons.check_circle_rounded, FeedbackVocab.teal),
+        'replied' => ('Replied', Icons.done_all_rounded, FeedbackVocab.teal),
+        'closed' => ('Closed', null, FeedbackUi.mute),
+        _ => ('Sent', Icons.done_rounded, FeedbackUi.mute),
+      };
+
+  List<Widget> _historyWidgets() {
+    if (_historyFailed && _history == null) {
+      return [
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Center(
+            child: TextButton.icon(
+              onPressed: _loadHistory,
+              icon: const Icon(Icons.refresh_rounded, size: 18, color: FeedbackVocab.teal),
+              label: const Text('Couldn\'t load earlier messages. Try again',
+                  style: TextStyle(color: FeedbackVocab.teal, fontWeight: FontWeight.w600)),
+            ),
           ),
         ),
+      ];
+    }
+    if (_history == null) {
+      return const [
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-          child: FeedbackPrimaryButton(
-            label: _sending ? 'Sending…' : _uploading ? 'Adding picture…' : 'Send',
-            icon: Icons.send_rounded,
-            busy: _sending,
-            onTap: _canSend ? _send : null,
+          padding: EdgeInsets.symmetric(vertical: 14),
+          child: Center(
+            child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: FeedbackVocab.teal)),
+          ),
+        ),
+      ];
+    }
+    final out = <Widget>[];
+    String? lastDay;
+    for (final m in _history!) {
+      final at = m.createdAt?.toLocal();
+      final day = at == null ? null : _day(at);
+      if (day != null && day != lastDay) {
+        out.add(_Separator(day));
+        lastDay = day;
+      }
+      out.add(_MyMessage(item: m, time: at, status: _status(m.status)));
+      for (final (i, r) in m.replies.indexed) {
+        out.add(_TeamBubble(text: r.text, showName: i == 0, time: r.at?.toLocal()));
+      }
+    }
+    return out;
+  }
+
+  // ── The end of the conversation: greeting, choices, thanks ──────────────
+
+  String _prompt(String type) => switch (type) {
+        'suggestion' => 'Nice! What would you like to see in NexARound?',
+        'improvement' => 'What could work better, and where in the app?',
+        'problem' => 'Sorry about that! What went wrong, and where in the app? A screenshot helps a lot.',
+        'love' => 'Love to hear it! What do you enjoy most?',
+        _ => 'Go ahead, we\'re listening.',
+      };
+
+  List<Widget> _conversationEnd() {
+    final today = _history != null && _history!.isNotEmpty && _history!.last.createdAt != null &&
+        _day(_history!.last.createdAt!.toLocal()) == 'Today';
+    final out = <Widget>[if (!today) const _Separator('Today')];
+
+    if (_justSent) {
+      out.add(const _TeamBubble(text: 'Got it, thank you! It went straight to our team. We\'ll reply here.', faint: true));
+    }
+    if (widget.refLabel != null && !_justSent) {
+      // Came from a "Not great" rating.
+      out.add(_TeamBubble(text: 'Sorry it wasn\'t great. What went wrong with “${widget.refLabel}”?'));
+      return out;
+    }
+    final type = _type;
+    if (type == null) {
+      out.add(_TeamBubble(
+        text: _justSent ? 'Anything else? Pick one, or just type.' : 'Hi there! What\'s on your mind? Pick one, or just type.',
+        showName: !_justSent,
+      ));
+      out.add(Padding(
+        padding: const EdgeInsets.only(top: 4, bottom: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final k in _quickTypes)
+              Padding(padding: const EdgeInsets.only(top: 7), child: _QuickChoice(kind: FeedbackVocab.type(k), onTap: () => _pickType(k))),
+          ],
+        ),
+      ));
+      return out;
+    }
+    // A type picked: it shows as the explorer's choice (tap to change), then
+    // the team's question for it.
+    out.add(Align(
+      alignment: Alignment.centerRight,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: _TypePill(kind: FeedbackVocab.type(type), onTap: () => setState(() => _type = null), big: true),
+      ),
+    ));
+    out.add(_TeamBubble(text: _prompt(type)));
+    return out;
+  }
+
+  // ── Composer: screenshots, the message box and Send ──────────────────────
+
+  Widget _composer() {
+    final focused = _focus.hasFocus;
+    return Container(
+      padding: EdgeInsets.fromLTRB(12, 8, 12, 8 + MediaQuery.paddingOf(context).bottom),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: Color(0xFFEEF2F1))),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.refLabel != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8, left: 2),
+              child: Row(children: [
+                const Icon(Icons.link_rounded, size: 16, color: FeedbackVocab.teal),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text('About: ${widget.refLabel}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: FeedbackVocab.tealDark)),
+                ),
+              ]),
+            ),
+          if (_shots.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 6, 4, 10),
+              child: Row(children: [for (final s in _shots) ...[_thumb(s), const SizedBox(width: 12)]]),
+            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              _RoundButton(
+                icon: Icons.add_photo_alternate_rounded,
+                label: 'Add a screenshot',
+                background: FeedbackUi.bg,
+                color: _shots.length < _maxShots ? FeedbackVocab.teal : FeedbackUi.mute,
+                onTap: _shots.length < _maxShots ? _addShot : null,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: GestureDetector(
+                  onTap: _focus.requestFocus,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(color: focused ? FeedbackVocab.teal : FeedbackUi.line, width: 1.5),
+                    ),
+                    child: TextField(
+                      controller: _text,
+                      focusNode: _focus,
+                      minLines: 1,
+                      maxLines: 5,
+                      maxLength: _maxLength,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: FeedbackUi.plainInput('Type a message…'),
+                      style: const TextStyle(fontSize: 15, height: 1.35, color: FeedbackUi.ink),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _sending
+                  ? const SizedBox(
+                      width: 46,
+                      height: 46,
+                      child: Padding(
+                        padding: EdgeInsets.all(12),
+                        child: CircularProgressIndicator(strokeWidth: 2.4, color: FeedbackVocab.teal),
+                      ),
+                    )
+                  : _RoundButton(
+                      icon: Icons.send_rounded,
+                      label: 'Send',
+                      gradient: _canSend ? FeedbackUi.gradient : null,
+                      background: const Color(0xFFE3EAE9),
+                      color: Colors.white,
+                      onTap: _canSend ? _send : null,
+                    ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _thumb(_Shot s) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: SizedBox(
+            width: 54,
+            height: 54,
+            child: Stack(fit: StackFit.expand, children: [
+              Image.file(File(s.path), fit: BoxFit.cover),
+              if (s.name == null && !s.failed)
+                Container(
+                  color: Colors.black38,
+                  child: const Center(
+                    child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+                  ),
+                ),
+              if (s.failed) Container(color: Colors.black45, child: const Icon(Icons.error_outline_rounded, color: Colors.white)),
+            ]),
+          ),
+        ),
+        Positioned(
+          top: -6,
+          right: -6,
+          child: Semantics(
+            button: true,
+            label: 'Remove picture',
+            child: GestureDetector(
+              onTap: () => setState(() => _shots.remove(s)),
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: FeedbackUi.ink,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 2),
+                ),
+                child: const Icon(Icons.close_rounded, size: 13, color: Colors.white),
+              ),
+            ),
           ),
         ),
       ],
     );
   }
-
-  /// The chosen type on one line, with "Change" to pick another.
-  Widget _typeCard(FeedbackKind kind) {
-    return Semantics(
-      button: true,
-      label: 'About: ${kind.label}. Change',
-      child: GestureDetector(
-        onTap: _pickType,
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(10, 10, 12, 10),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: FeedbackUi.line, width: 1.5),
-          ),
-          child: Row(children: [
-            FeedbackTypeIcon(kind: kind),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(kind.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: FeedbackUi.ink)),
-                const SizedBox(height: 1),
-                Text(kind.note,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12.5, color: FeedbackUi.sub)),
-              ]),
-            ),
-            const SizedBox(width: 8),
-            const Text('Change', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: FeedbackVocab.teal)),
-            const Icon(Icons.expand_more_rounded, size: 18, color: FeedbackVocab.teal),
-          ]),
-        ),
-      ),
-    );
-  }
-
-  String get _hint => switch (_type) {
-        'suggestion' => 'What would you like to see in NexAround?',
-        'improvement' => 'What could work better? Where in the app?',
-        'problem' => 'What went wrong? Where in the app did it happen?',
-        'love' => 'What do you enjoy most?',
-        _ => 'Tell us anything…',
-      };
-
-  /// One white box: the field inside has no fill or border of its own.
-  Widget _textBox() {
-    final focused = _focus.hasFocus;
-    return GestureDetector(
-      onTap: _focus.requestFocus,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        constraints: const BoxConstraints(minHeight: 140),
-        padding: const EdgeInsets.fromLTRB(15, 14, 15, 14),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: focused ? FeedbackVocab.teal : FeedbackUi.line, width: 1.5),
-          boxShadow: focused ? [BoxShadow(color: FeedbackVocab.teal.withValues(alpha: 0.10), spreadRadius: 4)] : null,
-        ),
-        child: TextField(
-          controller: _text,
-          focusNode: _focus,
-          minLines: 5,
-          maxLines: 10,
-          maxLength: _maxLength,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: FeedbackUi.plainInput(_hint),
-          style: const TextStyle(fontSize: 15, height: 1.45, color: FeedbackUi.ink),
-        ),
-      ),
-    );
-  }
-
-  Widget _shotsRow() {
-    return Padding(
-      padding: const EdgeInsets.only(top: 6),
-      child: Row(
-        children: [
-          for (final s in _shots) ...[
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: SizedBox(
-                    width: 64,
-                    height: 64,
-                    child: Stack(fit: StackFit.expand, children: [
-                      Image.file(File(s.path), fit: BoxFit.cover),
-                      if (s.name == null && !s.failed)
-                        Container(
-                          color: Colors.black38,
-                          child: const Center(
-                            child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
-                          ),
-                        ),
-                      if (s.failed)
-                        Container(color: Colors.black45, child: const Icon(Icons.error_outline_rounded, color: Colors.white)),
-                    ]),
-                  ),
-                ),
-                Positioned(
-                  top: -6,
-                  right: -6,
-                  child: Semantics(
-                    button: true,
-                    label: 'Remove picture',
-                    child: GestureDetector(
-                      onTap: () => setState(() => _shots.remove(s)),
-                      child: Container(
-                        width: 22,
-                        height: 22,
-                        decoration: BoxDecoration(
-                          color: FeedbackUi.ink,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.white, width: 2),
-                        ),
-                        child: const Icon(Icons.close_rounded, size: 13, color: Colors.white),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(width: 10),
-          ],
-          if (_shots.length < _maxShots)
-            Semantics(
-              button: true,
-              label: 'Add a screenshot',
-              child: GestureDetector(
-                onTap: _addShot,
-                child: CustomPaint(
-                  painter: const _DashedBox(color: Color(0xFFBFCBCA), radius: 14),
-                  child: const SizedBox(
-                    width: 64,
-                    height: 64,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.add_photo_alternate_rounded, size: 22, color: FeedbackVocab.teal),
-                        SizedBox(height: 2),
-                        Text('Add', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: FeedbackVocab.teal)),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _replyCard() {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
-      decoration: BoxDecoration(color: FeedbackUi.bg, borderRadius: BorderRadius.circular(18)),
-      child: Row(
-        children: [
-          const Icon(Icons.mark_email_read_rounded, color: FeedbackVocab.teal, size: 22),
-          const SizedBox(width: 12),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('You can reply to me',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: FeedbackUi.ink)),
-                SizedBox(height: 1),
-                Text('By email and app notification',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.3, color: FeedbackUi.sub)),
-              ],
-            ),
-          ),
-          Switch.adaptive(
-            value: _canReply,
-            activeTrackColor: FeedbackVocab.teal,
-            onChanged: (v) => setState(() => _canReply = v),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _thanks() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
-      child: Column(
-        children: [
-          const Spacer(),
-          const FeedbackSuccessBadge(),
-          const SizedBox(height: 16),
-          const Text('Thank you!',
-              style: TextStyle(fontSize: 30, fontWeight: FontWeight.w700, letterSpacing: -0.4, color: FeedbackUi.ink)),
-          const SizedBox(height: 8),
-          const Text('Your message went straight to the NexAround team.',
-              textAlign: TextAlign.center, style: TextStyle(fontSize: 15, color: FeedbackUi.sub, height: 1.45)),
-          const SizedBox(height: 26),
-          Container(
-            padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
-            decoration: BoxDecoration(color: FeedbackVocab.tint, borderRadius: BorderRadius.circular(18)),
-            child: Row(children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-                child: Icon(_canReply ? Icons.notifications_active_rounded : Icons.forum_rounded,
-                    size: 20, color: FeedbackVocab.teal),
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Text(
-                  _canReply
-                      ? "When we reply, you'll get a notification. Replies are kept in My feedback."
-                      : 'You can find your messages in My feedback.',
-                  style: const TextStyle(fontSize: 13.5, height: 1.4, color: Color(0xFF2F3F3E)),
-                ),
-              ),
-            ]),
-          ),
-          const Spacer(flex: 2),
-          FeedbackPrimaryButton(label: 'Done', onTap: () => Navigator.pop(context)),
-          TextButton(
-            onPressed: () =>
-                Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const MyFeedbackPage())),
-            child: const Text('See my feedback',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: FeedbackUi.sub)),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
-/// "What's it about?": the five message types as clear rows.
-class _TypeSheet extends StatelessWidget {
-  const _TypeSheet({required this.selected});
-  final String selected;
+// ── Pieces of the chat ─────────────────────────────────────────────────────
+
+class _Separator extends StatelessWidget {
+  const _Separator(this.text);
+  final String text;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      padding: EdgeInsets.fromLTRB(20, 10, 20, 20 + MediaQuery.of(context).padding.bottom),
+    return Padding(
+      padding: const EdgeInsets.only(top: 14, bottom: 8),
+      child: Center(child: Text(text, style: const TextStyle(fontSize: 12, color: FeedbackUi.mute))),
+    );
+  }
+}
+
+/// The team's bubble on the left; [showName] puts "NexARound team ✓" over it.
+class _TeamBubble extends StatelessWidget {
+  const _TeamBubble({required this.text, this.showName = false, this.time, this.faint = false});
+  final String text;
+  final bool showName;
+  final DateTime? time;
+  final bool faint;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, right: 56),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Center(
-            child: Container(
-              width: 40,
-              height: 5,
-              decoration: BoxDecoration(color: const Color(0xFFD5DDDC), borderRadius: BorderRadius.circular(3)),
+          if (showName)
+            const Padding(
+              padding: EdgeInsets.only(left: 4, bottom: 4),
+              child: OfficialName(
+                name: 'NexARound team',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: FeedbackUi.ink),
+              ),
             ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: const BoxDecoration(
+              color: FeedbackUi.bg,
+              borderRadius: BorderRadius.only(
+                topLeft: Radius.circular(18),
+                topRight: Radius.circular(18),
+                bottomRight: Radius.circular(18),
+                bottomLeft: Radius.circular(6),
+              ),
+            ),
+            child: Text(text,
+                style: TextStyle(fontSize: faint ? 13.8 : 14.8, height: 1.4, color: faint ? FeedbackUi.sub : FeedbackUi.ink)),
           ),
-          const SizedBox(height: 14),
-          const Text("What's it about?",
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: FeedbackUi.ink)),
-          const SizedBox(height: 12),
-          for (final (i, t) in FeedbackVocab.types.indexed) ...[
-            if (i > 0) const SizedBox(height: 8),
-            _TypeRow(kind: t, on: t.key == selected, onTap: () => Navigator.pop(context, t.key)),
-          ],
+          if (time != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 4, top: 3),
+              child: Text(DateFormat('d MMM · HH:mm').format(time!),
+                  style: const TextStyle(fontSize: 11.5, color: FeedbackUi.mute)),
+            ),
         ],
       ),
     );
   }
 }
 
-class _TypeRow extends StatelessWidget {
-  const _TypeRow({required this.kind, required this.on, required this.onTap});
+/// One of the explorer's earlier messages, on the right, with its type above
+/// and its time and status ("Seen", "Planned"…) below.
+class _MyMessage extends StatelessWidget {
+  const _MyMessage({required this.item, required this.time, required this.status});
+  final MyFeedbackItem item;
+  final DateTime? time;
+  final (String, IconData?, Color) status;
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, icon, color) = status;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, left: 56),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          _TypePill(kind: FeedbackVocab.type(item.type)),
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(colors: [FeedbackVocab.tealDark, FeedbackVocab.teal]),
+              borderRadius: BorderRadius.only(
+                topLeft: Radius.circular(18),
+                topRight: Radius.circular(18),
+                bottomLeft: Radius.circular(18),
+                bottomRight: Radius.circular(6),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(item.text, style: const TextStyle(fontSize: 14.8, height: 1.4, color: Colors.white)),
+                if (item.screenshots > 0) ...[
+                  const SizedBox(height: 6),
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.image_rounded, size: 15, color: Colors.white.withValues(alpha: 0.85)),
+                    const SizedBox(width: 4),
+                    Text('${item.screenshots} screenshot${item.screenshots == 1 ? '' : 's'}',
+                        style: TextStyle(fontSize: 12.5, color: Colors.white.withValues(alpha: 0.85))),
+                  ]),
+                ],
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 4, top: 3),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (time != null)
+                Text('${DateFormat('HH:mm').format(time!)} · ', style: const TextStyle(fontSize: 11.5, color: FeedbackUi.mute)),
+              Text(label, style: TextStyle(fontSize: 11.5, color: color, fontWeight: FontWeight.w600)),
+              if (icon != null) ...[const SizedBox(width: 3), Icon(icon, size: 14, color: color)],
+            ]),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A message type as a small coloured pill; [big] for the explorer's pick in
+/// the conversation (tap to change it).
+class _TypePill extends StatelessWidget {
+  const _TypePill({required this.kind, this.onTap, this.big = false});
   final FeedbackKind kind;
-  final bool on;
+  final VoidCallback? onTap;
+  final bool big;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Color.lerp(kind.color, Colors.black, 0.35);
+    final pill = Container(
+      padding: EdgeInsets.fromLTRB(big ? 5 : 3, big ? 5 : 2, big ? 12 : 8, big ? 5 : 2),
+      decoration: BoxDecoration(color: kind.color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(99)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Container(
+          width: big ? 26 : 16,
+          height: big ? 26 : 16,
+          decoration: BoxDecoration(color: kind.color, shape: BoxShape.circle),
+          child: Icon(kind.icon, size: big ? 15 : 10, color: Colors.white),
+        ),
+        SizedBox(width: big ? 7 : 4),
+        Text(kind.label, style: TextStyle(fontSize: big ? 14.5 : 11.5, fontWeight: FontWeight.w700, color: dark)),
+        if (onTap != null) ...[
+          const SizedBox(width: 4),
+          Icon(Icons.edit_rounded, size: 14, color: dark),
+        ],
+      ]),
+    );
+    if (onTap == null) return pill;
+    return Semantics(button: true, label: '${kind.label}. Change', child: GestureDetector(onTap: onTap, child: pill));
+  }
+}
+
+/// A quick-reply bubble under the greeting.
+class _QuickChoice extends StatelessWidget {
+  const _QuickChoice({required this.kind, required this.onTap});
+  final FeedbackKind kind;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      selected: on,
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.fromLTRB(10, 10, 12, 10),
+          padding: const EdgeInsets.fromLTRB(5, 5, 14, 5),
           decoration: BoxDecoration(
-            color: on ? FeedbackVocab.tint : Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: on ? FeedbackVocab.teal : FeedbackUi.line, width: 1.5),
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: FeedbackUi.line, width: 1.5),
           ),
-          child: Row(children: [
-            FeedbackTypeIcon(kind: kind),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(kind.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: FeedbackUi.ink)),
-                const SizedBox(height: 1),
-                Text(kind.note,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12.5, color: FeedbackUi.sub)),
-              ]),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(color: kind.color, shape: BoxShape.circle),
+              child: Icon(kind.icon, size: 16, color: Colors.white),
             ),
             const SizedBox(width: 8),
-            Icon(on ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                size: 24, color: on ? FeedbackVocab.teal : const Color(0xFFC9D3D2)),
+            Text(kind.label, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: FeedbackUi.ink)),
           ]),
         ),
       ),
@@ -582,27 +712,43 @@ class _TypeRow extends StatelessWidget {
   }
 }
 
-/// A dashed rounded border (the "Add" screenshot tile).
-class _DashedBox extends CustomPainter {
-  const _DashedBox({required this.color, required this.radius});
+/// The round screenshot and Send buttons beside the message box.
+class _RoundButton extends StatelessWidget {
+  const _RoundButton({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+    this.background,
+    this.gradient,
+  });
+
+  final IconData icon;
+  final String label;
   final Color color;
-  final double radius;
+  final VoidCallback? onTap;
+  final Color? background;
+  final Gradient? gradient;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1.5
-      ..style = PaintingStyle.stroke;
-    final path = Path()
-      ..addRRect(RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius)).deflate(0.75));
-    for (final metric in path.computeMetrics()) {
-      for (double d = 0; d < metric.length; d += 9) {
-        canvas.drawPath(metric.extractPath(d, math.min(d + 5, metric.length)), paint);
-      }
-    }
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      label: label,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 46,
+          height: 46,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: gradient == null ? background : null,
+            gradient: gradient,
+          ),
+          child: Icon(icon, size: 22, color: color),
+        ),
+      ),
+    );
   }
-
-  @override
-  bool shouldRepaint(covariant _DashedBox oldDelegate) => oldDelegate.color != color || oldDelegate.radius != radius;
 }

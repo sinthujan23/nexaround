@@ -129,6 +129,7 @@ class MyFeedbackItem {
     required this.status,
     required this.createdAt,
     required this.replies,
+    this.screenshots = 0,
   });
   final String id;
   final String type;
@@ -137,12 +138,16 @@ class MyFeedbackItem {
   final DateTime? createdAt;
   final List<({String text, DateTime? at})> replies;
 
+  /// How many screenshots went with it (the pictures stay private to the team).
+  final int screenshots;
+
   factory MyFeedbackItem.fromJson(Map<String, dynamic> j) => MyFeedbackItem(
         id: (j['id'] ?? '').toString(),
         type: (j['type'] ?? 'other').toString(),
         text: (j['text'] ?? '').toString(),
         status: (j['status'] ?? '').toString(),
         createdAt: DateTime.tryParse((j['created_at'] ?? '').toString()),
+        screenshots: j['screenshots'] is int ? j['screenshots'] as int : 0,
         replies: [
           for (final r in (j['replies'] as List? ?? const []))
             (text: ((r as Map)['text'] ?? '').toString(), at: DateTime.tryParse((r['at'] ?? '').toString())),
@@ -213,6 +218,30 @@ class FeedbackService {
       for (final i in ((r.data as Map)['items'] as List? ?? const []))
         MyFeedbackItem.fromJson((i as Map).cast<String, dynamic>()),
     ];
+  }
+
+  // ── Team replies: "1 new" on the Tell us menu until the chat is opened ──
+
+  static const _repliesSeenKey = 'feedback_replies_seen_v1';
+
+  /// Whether the team replied after the explorer last opened the chat.
+  Future<bool> hasNewReplies() async {
+    final items = await mine();
+    DateTime? newest;
+    for (final item in items) {
+      for (final r in item.replies) {
+        if (r.at != null && (newest == null || r.at!.isAfter(newest))) newest = r.at;
+      }
+    }
+    if (newest == null) return false;
+    final prefs = await SharedPreferences.getInstance();
+    final seen = DateTime.tryParse(prefs.getString(_repliesSeenKey) ?? '');
+    return seen == null || newest.isAfter(seen);
+  }
+
+  static Future<void> markRepliesSeen() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_repliesSeenKey, DateTime.now().toUtc().toIso8601String());
   }
 
   // ── One-tap "How was it?" ───────────────────────────────────────────────
