@@ -5,7 +5,7 @@ import {
   ChevronDownIcon, CreditCardIcon, EditIcon, GridIcon, MessageCircleIcon, PlusIcon, QuoteIcon, RadioIcon,
   StarIcon, TextLinesIcon, ThumbsUpIcon, TrashIcon, UsersIcon, WrenchIcon,
 } from '../components/Icons';
-import { Drawer, Switch } from '../components/Kit';
+import { Drawer, Modal, Switch } from '../components/Kit';
 import { FEATURE_LABELS, formatDate } from '../feedbackShared';
 
 // The quarterly survey: results per round, and the rounds themselves. The 5
@@ -573,6 +573,8 @@ export function SurveySettings({ notify }) {
   const [editing, setEditing] = useState(null); // round, or {} for new
   const [busy, setBusy] = useState(null);
   const [reloads, setReloads] = useState(0);
+  const [opening, setOpening] = useState(null); // the round in the "Open survey?" box
+  const [notifyAll, setNotifyAll] = useState(true);
 
   useEffect(() => {
     apiGet('/admin/survey/rounds').then((res) => { setData(res); setError(null); })
@@ -581,19 +583,38 @@ export function SurveySettings({ notify }) {
 
   const reload = () => setReloads((n) => n + 1);
 
+  // Opening asks in a box with "Notify all explorers"; closing is a plain confirm.
   const toggle = async (r) => {
-    const opening = !r.is_open;
-    const question = opening
-      ? `Open ${r.name}? Explorers start seeing it on Home${new Date(r.starts_at) > new Date() ? ` from ${formatDate(r.starts_at)}` : ' now'}. Any other open survey closes.`
-      : `Close ${r.name}? It disappears from the app. Answers so far are kept.`;
-    if (!window.confirm(question)) return;
+    if (!r.is_open) {
+      setNotifyAll(!r.notified_at);
+      setOpening(r);
+      return;
+    }
+    if (!window.confirm(`Close ${r.name}? It disappears from the app. Answers so far are kept.`)) return;
     setBusy(r.id);
     try {
-      await apiPatch(`/admin/survey/rounds/${r.id}`, { is_open: opening });
-      notify(opening ? `${r.name} is open` : `${r.name} is closed`);
+      await apiPatch(`/admin/survey/rounds/${r.id}`, { is_open: false });
+      notify(`${r.name} is closed`);
       reload();
     } catch (err) {
       notify(err.message || 'Could not change the survey.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const confirmOpen = async () => {
+    const r = opening;
+    const sendIt = !r.notified_at && notifyAll;
+    setBusy(r.id);
+    try {
+      await apiPatch(`/admin/survey/rounds/${r.id}`, { is_open: true, notify: r.notified_at ? undefined : notifyAll });
+      const later = new Date(r.starts_at) > new Date();
+      notify(`${r.name} is open${sendIt ? (later ? ` · explorers get a notification on ${formatDate(r.starts_at)}` : ' · notifying all explorers') : ''}`);
+      setOpening(null);
+      reload();
+    } catch (err) {
+      notify(err.message || 'Could not open the survey.', 'error');
     } finally {
       setBusy(null);
     }
@@ -645,6 +666,11 @@ export function SurveySettings({ notify }) {
                   <span className="fb-muted">{r.answers.toLocaleString()} {r.answers === 1 ? 'answer' : 'answers'}</span>
                 </div>
                 <div className="fb-muted">{formatDate(r.starts_at)} – {formatDate(r.ends_at)}</div>
+                {r.notified_at ? (
+                  <div className="fb-round-notified"><CheckCircleIcon size={13} /> Explorers notified · {formatDate(r.notified_at)}</div>
+                ) : r.is_open && r.notify_on_open ? (
+                  <div className="fb-round-notified pending"><CalendarIcon size={13} /> Explorers get a notification on {formatDate(r.starts_at)}</div>
+                ) : null}
                 <div className="fb-round-options">
                   {r.build_next_options.map((o) => <span key={o.key} className="fb-chip tone-slate">{o.label}</span>)}
                 </div>
@@ -664,6 +690,41 @@ export function SurveySettings({ notify }) {
           })}
         </div>
       )}
+
+      {opening && (() => {
+        const later = new Date(opening.starts_at) > new Date();
+        const minutes = opening.extra_questions?.length ? '2 minutes' : '1 minute';
+        return (
+          <Modal title={`Open ${opening.name}?`} onClose={() => setOpening(null)} maxWidth={480}>
+            <p className="fb-open-text">
+              Explorers start seeing it in the app {later ? `from ${formatDate(opening.starts_at)}` : 'now'}. Any other open survey closes.
+            </p>
+            {opening.notified_at ? (
+              <div className="fb-xq-note">
+                <AlertCircleIcon size={15} />
+                <span>Explorers were already notified about this survey on {formatDate(opening.notified_at)}. It isn&apos;t sent twice.</span>
+              </div>
+            ) : (
+              <label className="fb-open-notify">
+                <input type="checkbox" checked={notifyAll} onChange={(e) => setNotifyAll(e.target.checked)} />
+                <span>
+                  <b>Notify all explorers ({(data.audience || 0).toLocaleString()})</b>
+                  <small>
+                    One notification on their phone and in the app&apos;s bell{later ? `, sent on ${formatDate(opening.starts_at)}` : ''}:
+                    &ldquo;Quick survey · {minutes}. Help shape the next NexARound update.&rdquo; Untick it for a test survey.
+                  </small>
+                </span>
+              </label>
+            )}
+            <div className="fb-open-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => setOpening(null)}>Cancel</button>
+              <button type="button" className="btn btn-primary" disabled={busy === opening.id} onClick={confirmOpen}>
+                {busy === opening.id ? 'Opening…' : 'Open survey'}
+              </button>
+            </div>
+          </Modal>
+        );
+      })()}
 
       {editing && (
         <RoundEditor round={editing.id ? editing : null} notify={notify}

@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
@@ -188,6 +188,8 @@ class RoundPatch(BaseModel):
     starts_at: Optional[datetime] = None
     ends_at: Optional[datetime] = None
     is_open: Optional[bool] = None
+    # With is_open=true: "Notify all explorers" (one bell line + push once it starts).
+    notify: Optional[bool] = None
     build_next_options: Optional[List[OptionIn]] = Field(default=None, max_length=15)
     extra_questions: Optional[List[ExtraQuestionIn]] = Field(default=None, max_length=fb.MAX_EXTRA_QUESTIONS)
 
@@ -205,6 +207,8 @@ async def rounds(_: PanelUser = Depends(allow_feedback), db: AsyncSession = Depe
     return {
         "rounds": [fb.round_admin(r, await fb.response_count(db, r.id)) for r in rows],
         "option_icons": list(fb.OPTION_ICONS),
+        # Who "Notify all explorers" reaches.
+        "audience": await fb.active_explorer_count(db),
     }
 
 
@@ -225,7 +229,7 @@ async def create_round(body: RoundIn, request: Request, _: PanelUser = Depends(a
 
 
 @router.patch("/survey/rounds/{round_id}")
-async def update_round(round_id: uuid.UUID, body: RoundPatch, request: Request,
+async def update_round(round_id: uuid.UUID, body: RoundPatch, request: Request, background: BackgroundTasks,
                        _: PanelUser = Depends(allow_feedback), db: AsyncSession = Depends(get_db)):
     r = await db.get(SurveyRound, round_id)
     if not r:
@@ -249,10 +253,15 @@ async def update_round(round_id: uuid.UUID, body: RoundPatch, request: Request,
             if not r.build_next_options:
                 raise HTTPException(status_code=400, detail='Add the "What should we build next?" options first.')
             await fb.close_other_rounds(db, r.id)
+            if body.notify is not None:
+                r.notify_on_open = body.notify
         r.is_open = body.is_open
     request.state.audit_detail = {"round": r.name, "changes": body.model_dump(exclude_none=True, mode="json")}
     await db.commit()
     await db.refresh(r)
+    if r.is_open and r.notify_on_open and r.notified_at is None:
+        # Sends now if it has started; otherwise the worker sends it on the start date.
+        background.add_task(fb.notify_now)
     return fb.round_admin(r, answers)
 
 

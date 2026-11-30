@@ -5233,3 +5233,13 @@ a.btn { text-decoration: none; }
   .fb-xq-type { flex: 1 0 33%; border-top: 1px solid #dfe3ea; }
   .fb-xq-rating { grid-template-columns: 1fr; }
 }
+
+/* Survey "Open survey?" box + notified line (2026-11-30) */
+.fb-open-text { font-size: 14px; color: var(--text-secondary); line-height: 1.5; margin: -8px 0 14px; }
+.fb-open-notify { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1.5px solid var(--accent); border-radius: 12px; background: var(--accent-light); cursor: pointer; }
+.fb-open-notify input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--accent); flex: none; }
+.fb-open-notify b { display: block; font-size: 14px; }
+.fb-open-notify small { display: block; margin-top: 3px; font-size: 12.5px; color: var(--text-secondary); line-height: 1.45; }
+.fb-open-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.fb-round-notified { display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; font-size: 12px; font-weight: 700; color: var(--accent); }
+.fb-round-notified.pending { color: #b45309; }

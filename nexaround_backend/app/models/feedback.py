@@ -98,6 +98,12 @@ class SurveyRound(Base):
     # you pay?": [{key, text, type (one|many|rating|yesno|text), required,
     # options: [{key, label}] (one/many), low/high labels (rating)}].
     extra_questions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    # "Notify all explorers" ticked when the team opened it: one bell line +
+    # push to every active explorer once the round has started, sent once
+    # (notified_at), through the broadcast pipeline (notify_broadcast_id).
+    notify_on_open: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    notified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    notify_broadcast_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 

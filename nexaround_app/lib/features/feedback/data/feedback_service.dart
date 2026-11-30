@@ -157,6 +157,9 @@ class FeedbackService {
   static const String _base = ApiConstants.apiVersion;
   static const String pushType = 'feedback_reply';
 
+  /// The "new survey" notification sent to everyone when a survey opens.
+  static const String surveyPushType = 'survey_open';
+
   /// Bumped after the survey is answered or snoozed, so the Home "Tell us"
   /// button reloads (its "1" and survey item go away).
   static final ValueNotifier<int> surveyRevision = ValueNotifier<int>(0);

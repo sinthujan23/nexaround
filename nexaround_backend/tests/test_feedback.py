@@ -220,3 +220,11 @@ def test_extra_results_count_only_answers_that_include_the_question():
     assert res[k1]["answers"] == 2 and {o["key"]: o["pct"] for o in res[k1]["options"]} == {"sri_lanka": 50, "india": 50}
     assert res[k2]["average"] == 4.0 and res[k2]["stars"][0] == {"stars": 5, "count": 1, "pct": 50}
     assert res[k3]["yes_pct"] == 100 and res[k3]["no"] == 0
+
+
+def test_new_survey_notice_text():
+    one = SimpleNamespace(extra_questions=[])
+    two = SimpleNamespace(extra_questions=[{"key": "q"}])
+    assert fb.survey_notice(one)[0] == "Quick survey · 1 minute"
+    assert fb.survey_notice(two)[0] == "Quick survey · 2 minutes"
+    assert "NexARound" in fb.survey_notice(one)[1]

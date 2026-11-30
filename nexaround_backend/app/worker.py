@@ -46,6 +46,7 @@ async def main() -> None:
     from app.core.database import engine
     from app.services import (
         city_tour_trips,
+        feedback_service,
         fx_service,
         google_places_client,
         ip_country,
@@ -89,6 +90,9 @@ async def main() -> None:
             # Wikipedia / Unsplash photos for places without one, about one
             # request a second (services/open_photos).
             asyncio.create_task(open_photos.lookup_loop()),
+            # A survey opened ahead of its start date: "new survey"
+            # notification to every explorer once the date comes.
+            asyncio.create_task(feedback_service.notify_loop()),
         ])
         logger.info("telemetry singleton loops started")
     else:

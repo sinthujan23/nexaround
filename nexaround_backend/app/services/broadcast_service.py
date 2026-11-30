@@ -18,13 +18,20 @@ from app.services import fcm_service
 logger = logging.getLogger(__name__)
 
 
-async def send_broadcast(*, title: str, body: str, target_audience: str = "all") -> _uuid.UUID:
-    """Deliver an admin broadcast end-to-end. Returns the Broadcast id."""
+async def send_broadcast(
+    *, title: str, body: str, target_audience: str = "all",
+    notif_type: str = "broadcast", data: dict | None = None, exclude_user_ids: set | None = None,
+) -> _uuid.UUID:
+    """Deliver an admin broadcast end-to-end. Returns the Broadcast id.
+
+    [notif_type] and [data] let a feature reuse the pipeline with its own tap
+    target (e.g. the "new survey" notice opens the survey); [exclude_user_ids]
+    skips explorers it isn't for."""
     async with async_session() as db:
         # Target audience. Plan targeting (free/pro) is intentionally NOT done yet
         # — every active user is reached. The label is still recorded for history.
         result = await db.execute(select(User).where(User.is_active.is_(True)))
-        users = list(result.scalars().all())
+        users = [u for u in result.scalars().all() if not exclude_user_ids or u.id not in exclude_user_ids]
 
         bc = Broadcast(
             title=title, body=body, target_audience=target_audience or "all",
@@ -40,7 +47,7 @@ async def send_broadcast(*, title: str, body: str, target_audience: str = "all")
         for u in users:
             db.add(Notification(
                 user_id=u.id, title=title, body=body,
-                type="broadcast", broadcast_id=bc.id,
+                type=notif_type, broadcast_id=bc.id,
             ))
             prefs = u.preferences or {}
             raw_toks = prefs.get("fcm_tokens") or []
@@ -59,7 +66,7 @@ async def send_broadcast(*, title: str, body: str, target_audience: str = "all")
         # Push to all devices (efficient multicast). data lets the app deep-link.
         success, failure, unregistered, token_status = await fcm_service.send_multicast(
             db, all_tokens, title, body,
-            data={"type": "broadcast", "broadcast_id": str(bc.id)},
+            data={**(data or {"type": "broadcast"}), "broadcast_id": str(bc.id)},
         )
 
         # Attribute a per-user push outcome so the admin recipient view can show

@@ -8,6 +8,7 @@ import 'package:nexaround_app/features/city_tours/presentation/pages/city_tour_p
 import 'package:nexaround_app/features/experiences/presentation/pages/my_experience_requests_page.dart';
 import 'package:nexaround_app/features/feedback/data/feedback_service.dart';
 import 'package:nexaround_app/features/feedback/presentation/pages/my_feedback_page.dart';
+import 'package:nexaround_app/features/feedback/presentation/widgets/survey_sheet.dart';
 import 'package:nexaround_app/features/explorer_points/data/explorer_points_service.dart';
 import 'package:nexaround_app/features/explorer_points/presentation/pages/explorer_points_page.dart';
 import 'package:nexaround_app/features/notifications/presentation/pages/notifications_page.dart';
@@ -36,6 +37,7 @@ import 'package:nexaround_app/features/vendor_portal/presentation/pages/vendor_p
 /// | vendor_review      | vendor_id, package_id?    | vendor portal, the package/profile |
 /// | explorer_points    | -                         | My Explorer Points                 |
 /// | feedback_reply     | feedback_id               | My feedback (the team's reply)     |
+/// | survey_open        | round_id                  | the survey, if not answered yet    |
 /// | broadcast, other   | -                         | the bell (push taps only)          |
 class NotificationRouter {
   NotificationRouter._();
@@ -106,6 +108,10 @@ class NotificationRouter {
           unawaited(Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const MyFeedbackPage()),
           ));
+        case FeedbackService.surveyPushType:
+          // A new survey opened: show it straight away.
+          _toHome(context);
+          unawaited(_openSurvey(context));
         case ExplorerPointsService.pushType:
           // A photo went live or a new level: the traveller's points.
           unawaited(Navigator.of(context).push(
@@ -123,6 +129,26 @@ class NotificationRouter {
     } catch (e) {
       debugPrint('Notification tap ($type) not opened: $e');
     }
+  }
+
+  /// The open survey, unless this explorer already answered it or it closed.
+  static Future<void> _openSurvey(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final SurveyState s;
+    try {
+      s = await FeedbackService().currentSurvey();
+    } catch (_) {
+      return; // offline: the Tell us button still offers it later
+    }
+    if (!context.mounted) return;
+    final round = s.round;
+    if (round == null || s.answered) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(round == null ? 'This survey has closed. Thank you!' : 'You already answered this survey. Thank you!'),
+      ));
+      return;
+    }
+    await showSurveySheet(context, round);
   }
 
   /// The first of [keys] that holds a value.

@@ -14,7 +14,7 @@ from typing import Iterable, Optional
 
 from fastapi import HTTPException, status
 from PIL import Image, ImageOps
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.feedback import Feedback, SurveyPrompt, SurveyResponse, SurveyRound
@@ -728,8 +728,86 @@ def round_admin(r: SurveyRound, answers: int) -> dict:
         "id": str(r.id), "name": r.name, "starts_at": r.starts_at.isoformat(), "ends_at": r.ends_at.isoformat(),
         "is_open": r.is_open, "state": state, "answers": answers,
         "build_next_options": r.build_next_options or [], "extra_questions": r.extra_questions or [],
+        "notify_on_open": bool(r.notify_on_open),
+        "notified_at": r.notified_at.isoformat() if r.notified_at else None,
         "created_at": r.created_at.isoformat(),
     }
+
+
+# ── Admin side: "new survey" notification ─────────────────────────────────
+
+SURVEY_PUSH_TYPE = "survey_open"
+NOTIFY_CHECK_S = 120
+
+
+def survey_notice(r: SurveyRound) -> tuple[str, str]:
+    """The notification's title and text."""
+    minutes = 2 if r.extra_questions else 1
+    return (
+        f"Quick survey · {minutes} minute{'s' if minutes > 1 else ''}",
+        "Help shape the next NexARound update. Tell us what we should build next.",
+    )
+
+
+async def active_explorer_count(db: AsyncSession) -> int:
+    return (await db.execute(select(func.count(User.id)).where(User.is_active.is_(True)))).scalar_one()
+
+
+async def notify_if_due(db: AsyncSession) -> Optional[uuid.UUID]:
+    """Sends the "new survey" notification for the open round once it has
+    started, if the team ticked "Notify all explorers" when opening it. Sent
+    at most once per round: the round is claimed (notified_at) first, so the
+    API and the worker can't both send it."""
+    from app.services import broadcast_service
+
+    now = _now()
+    r = (await db.execute(select(SurveyRound).where(
+        SurveyRound.is_open.is_(True), SurveyRound.notify_on_open.is_(True), SurveyRound.notified_at.is_(None),
+        SurveyRound.starts_at <= now, SurveyRound.ends_at > now,
+    ).limit(1))).scalar_one_or_none()
+    if not r:
+        return None
+    claimed = (await db.execute(
+        update(SurveyRound).where(SurveyRound.id == r.id, SurveyRound.notified_at.is_(None))
+        .values(notified_at=now).returning(SurveyRound.id)
+    )).scalar_one_or_none()
+    await db.commit()
+    if not claimed:
+        return None
+    title, body = survey_notice(r)
+    answered = set((await db.execute(
+        select(SurveyResponse.user_id).where(SurveyResponse.round_id == r.id)
+    )).scalars().all())
+    bc_id = await broadcast_service.send_broadcast(
+        title=title, body=body, target_audience=f"survey:{r.name}"[:50],
+        notif_type=SURVEY_PUSH_TYPE, data={"type": SURVEY_PUSH_TYPE, "round_id": str(r.id)},
+        exclude_user_ids=answered,
+    )
+    await db.execute(update(SurveyRound).where(SurveyRound.id == r.id).values(notify_broadcast_id=bc_id))
+    await db.commit()
+    logger.info("survey %s: new-survey notification sent (broadcast %s)", r.name, bc_id)
+    return bc_id
+
+
+async def notify_now() -> None:
+    """Background task after "Open survey": send straight away if due."""
+    from app.core.database import async_session
+
+    try:
+        async with async_session() as db:
+            await notify_if_due(db)
+    except Exception:
+        logger.exception("survey notification failed")
+
+
+async def notify_loop() -> None:
+    """Worker loop (leader only): a round opened ahead of its start date sends
+    its notification once the date comes."""
+    import asyncio
+
+    while True:
+        await notify_now()
+        await asyncio.sleep(NOTIFY_CHECK_S)
 
 
 # ── Admin side: replying ───────────────────────────────────────────────────
