@@ -51,6 +51,7 @@ FEATURES = {
     # The "Where should I go?" banner on Home opens a sheet over it, so the app
     # reports Home for it; its plans are counted as an action instead.
     "where_should_i_go": "Where Should I Go?",
+    "nearbuzz": "NearBuzz (events & food offers near you)",
 }
 
 # Saved actions, key -> (label, the screen it belongs to).

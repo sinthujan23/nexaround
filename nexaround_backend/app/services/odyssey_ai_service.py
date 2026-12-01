@@ -7379,6 +7379,8 @@ async def _call_gemini(
     operation: str = "odyssey_generate",
     timeout_s: float | None = None,
     models: tuple[str, ...] | None = None,
+    system: str | None = None,
+    temperature: float | None = None,
 ) -> tuple[str, list[dict]]:
     """Call Gemini with optional Google Search grounding.
 
@@ -7392,11 +7394,13 @@ async def _call_gemini(
     `operation` names the call in telemetry (`{operation}:{model}`), so the
     route planner's small call is not counted as an itinerary generation.
     `models` overrides the model chain — pass `_LITE_MODELS` for work that does
-    not need Flash.
+    not need Flash. `system` replaces the Odyssey planner's system instruction
+    and `temperature` its 0.8, for callers that are not planning a trip
+    (NearBuzz reads web pages at temperature 0).
     """
     api_key = (api_key or "").strip().strip('"').strip("'")
     base_generation_config = {
-        "temperature": 0.8,
+        "temperature": 0.8 if temperature is None else temperature,
         "maxOutputTokens": max_tokens,
     }
     # Google Gemini API strictly rejects responseMimeType: 'application/json' when tools/grounding are active (HTTP 400).
@@ -7423,7 +7427,7 @@ async def _call_gemini(
 
             body = {
                 "contents": [{"parts": [{"text": prompt}]}],
-                "system_instruction": {"parts": [{"text": _SYSTEM}]},
+                "system_instruction": {"parts": [{"text": system or _SYSTEM}]},
                 "generationConfig": generation_config,
             }
 

@@ -52,6 +52,9 @@ class ApiConstants {
   // Discovery endpoints
   static const String discoveryHistory = '$apiVersion/discovery/history';
 
+  // NearBuzz: events and food offers near the explorer
+  static const String nearbuzz = '$apiVersion/nearbuzz';
+
   // Experiences (vendor marketplace)
   static const String experiencesNearby = '$apiVersion/experiences/nearby';
   static const String experiencesCountries = '$apiVersion/experiences/countries';

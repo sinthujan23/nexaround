@@ -28,13 +28,14 @@ import MuseumEditor from './pages/MuseumEditor';
 import FeatureUsage from './pages/FeatureUsage';
 import SupportInbox from './pages/SupportInbox';
 import Feedback from './pages/Feedback';
+import NearBuzz from './pages/NearBuzz';
 import {
   ADMIN, CREATOR, CITY_TOURS, EXPERIENCES, FEEDBACK, MUSEUMS, SUPPORT_INBOX, TRAVEL_BYTES,
 } from './session';
 import {
   CompassIcon, UsersIcon, MapPinIcon, CreditCardIcon, MegaphoneIcon, ImageIcon, SettingsIcon,
   ClipboardCheckIcon, TrendingUpIcon, EyeOffIcon, TicketIcon, InboxIcon, ShieldIcon, MonitorIcon,
-  StarIcon, BookOpenIcon, RouteIcon, MuseumIcon, MailIcon,
+  StarIcon, BookOpenIcon, RouteIcon, MuseumIcon, MailIcon, CalendarIcon,
 } from './components/Icons';
 
 // Pages a team member may open too, if given the page's `section`. Every
@@ -56,6 +57,7 @@ export const NAV_SECTIONS = [
       { path: '/dashboard', label: 'Dashboard', title: 'Dashboard Overview', icon: CompassIcon, page: Dashboard },
       { path: '/feature-usage', label: 'Feature usage', title: 'Feature Usage', icon: TrendingUpIcon, page: FeatureUsage },
       { path: '/feedback', label: 'Feedback', title: 'Feedback & Surveys', icon: MegaphoneIcon, page: Feedback, badge: 'feedback', roles: BOTH, section: FEEDBACK },
+      { path: '/nearbuzz', label: 'NearBuzz', title: 'NearBuzz · Events & food offers near explorers', icon: CalendarIcon, page: NearBuzz },
       { path: '/exclude-keywords', label: 'Exclude Keywords', title: 'Exclude Keywords (Around You)', icon: EyeOffIcon, page: ExcludeKeywords },
       { path: '/media', label: 'Media Library', title: 'Media Library', icon: ImageIcon, page: Media },
       { path: '/stories', label: 'TravelByte Stories', title: 'TravelByte Stories', icon: BookOpenIcon, page: OfficialStories, roles: BOTH, section: TRAVEL_BYTES },

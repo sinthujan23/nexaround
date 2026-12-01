@@ -11,6 +11,8 @@ import 'package:nexaround_app/features/feedback/presentation/pages/feedback_page
 import 'package:nexaround_app/features/feedback/presentation/widgets/survey_sheet.dart';
 import 'package:nexaround_app/features/explorer_points/data/explorer_points_service.dart';
 import 'package:nexaround_app/features/explorer_points/presentation/pages/explorer_points_page.dart';
+import 'package:nexaround_app/features/nearbuzz/data/nearbuzz_service.dart';
+import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_page.dart';
 import 'package:nexaround_app/features/notifications/presentation/pages/notifications_page.dart';
 import 'package:nexaround_app/features/planning/data/odyssey_repository.dart';
 import 'package:nexaround_app/features/travel_stories/presentation/pages/travel_stories_page.dart';
@@ -38,6 +40,7 @@ import 'package:nexaround_app/features/vendor_portal/presentation/pages/vendor_p
 /// | explorer_points    | -                         | My Explorer Points                 |
 /// | feedback_reply     | feedback_id               | the chat with the team (the reply) |
 /// | survey_open        | round_id                  | the survey, if not answered yet    |
+/// | nearbuzz           | -                         | NearBuzz (events & offers near you)|
 /// | broadcast, other   | -                         | the bell (push taps only)          |
 class NotificationRouter {
   NotificationRouter._();
@@ -111,6 +114,9 @@ class NotificationRouter {
           // A new survey opened: show it straight away.
           _toHome(context);
           unawaited(_openSurvey(context));
+        case NearbuzzService.pushType:
+          // The morning "happening near you" push: the NearBuzz list.
+          unawaited(openNearbuzzPage(context));
         case ExplorerPointsService.pushType:
           // A photo went live or a new level: the traveller's points.
           unawaited(Navigator.of(context).push(

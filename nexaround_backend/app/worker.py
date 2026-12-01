@@ -57,6 +57,7 @@ async def main() -> None:
         telemetry_rollup,
     )
     from app.services.providers import airalo
+    from app.services.nearbuzz import runner as nearbuzz_runner
 
     max_jobs = max(1, int(os.getenv("ODYSSEY_MAX_JOBS", "3")))
 
@@ -93,6 +94,10 @@ async def main() -> None:
             # A survey opened ahead of its start date: "new survey"
             # notification to every explorer once the date comes.
             asyncio.create_task(feedback_service.notify_loop()),
+            # NearBuzz: finds and reads event/offer pages for areas explorers
+            # are in, and sends the morning push. Idle while switched off
+            # (Admin › NearBuzz). Separate from the Odyssey job slots.
+            asyncio.create_task(nearbuzz_runner.run_loop()),
         ])
         logger.info("telemetry singleton loops started")
     else:

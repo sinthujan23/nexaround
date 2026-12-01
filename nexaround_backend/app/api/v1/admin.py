@@ -141,6 +141,8 @@ class SettingsResponse(BaseModel):
     default_geofence_radius: str
     unsplash_api_key: str
     serpapi_key: str = ""
+    # Tavily web search (NearBuzz finds event and food-offer pages with it).
+    tavily_api_key: str = ""
     # Travel-data providers (see app/services/providers/config.py).
     travelpayouts_api_token: str = ""
     travelpayouts_marker: str = ""
@@ -178,6 +180,7 @@ class SettingsUpdateRequest(BaseModel):
     default_geofence_radius: Optional[str] = None
     unsplash_api_key: Optional[str] = None
     serpapi_key: Optional[str] = None
+    tavily_api_key: Optional[str] = None
     travelpayouts_api_token: Optional[str] = None
     travelpayouts_marker: Optional[str] = None
     travelpayouts_project_id: Optional[str] = None
@@ -1119,6 +1122,9 @@ async def broadcast_recipients(
     }
 
 
+# Tavily web search key. NearBuzz uses it to find event and food-offer pages.
+TAVILY_KEY_SETTING = "tavily_api_key"
+
 # Travel-data provider settings, with the description stored beside each.
 _PROVIDER_SETTINGS = {
     provider_config.TRAVELPAYOUTS_API_TOKEN: "Travelpayouts API token (Aviasales flight data)",
@@ -1170,6 +1176,7 @@ async def get_admin_settings(
         default_geofence_radius=await service.get_setting("default_geofence_radius", "100"),
         unsplash_api_key=await service.get_setting("unsplash_api_key", ""),
         serpapi_key=await service.get_setting("serpapi_key", ""),
+        tavily_api_key=await service.get_setting_fresh(TAVILY_KEY_SETTING, ""),
         experiences_country_mode=parse_country_mode(
             await service.get_setting_fresh(COUNTRY_MODE_KEY, "")
         ),
@@ -1210,6 +1217,11 @@ async def update_admin_settings(
         await service.set_setting("unsplash_api_key", data.unsplash_api_key, "Unsplash API Access Key")
     if data.serpapi_key is not None:
         await service.set_setting("serpapi_key", data.serpapi_key, "SerpApi Key for Live Google Flight & Hotel Search")
+    if data.tavily_api_key is not None:
+        await service.set_setting(
+            TAVILY_KEY_SETTING, data.tavily_api_key.strip(),
+            "Tavily search API key (NearBuzz: finds event and food-offer pages)",
+        )
     if data.experiences_country_mode is not None:
         await service.set_setting(
             COUNTRY_MODE_KEY,

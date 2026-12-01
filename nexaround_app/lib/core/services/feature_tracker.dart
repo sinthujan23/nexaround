@@ -31,6 +31,7 @@ class AppFeature {
   static const directions = 'directions';
   static const profile = 'profile';
   static const subscriptionPlans = 'subscription_plans';
+  static const nearbuzz = 'nearbuzz';
 }
 
 /// Reports which features an explorer actually looks at, for the admin's

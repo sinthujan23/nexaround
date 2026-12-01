@@ -44,6 +44,7 @@ export default function Settings() {
   const [defaultGeofenceRadius, setDefaultGeofenceRadius] = useState('');
   const [unsplashApiKey, setUnsplashApiKey] = useState('');
   const [serpapiKey, setSerpapiKey] = useState('');
+  const [tavilyKey, setTavilyKey] = useState('');
   const [providers, setProviders] = useState(PROVIDER_FIELDS);
   const [countryMode, setCountryMode] = useState(true);
   const [fxKey, setFxKey] = useState('');
@@ -71,6 +72,7 @@ export default function Settings() {
         setDefaultGeofenceRadius(res.default_geofence_radius || '100');
         setUnsplashApiKey(res.unsplash_api_key || '');
         setSerpapiKey(res.serpapi_key || '');
+        setTavilyKey(res.tavily_api_key || '');
         setCountryMode(res.experiences_country_mode !== false);
         setFxKey(res.exchangerate_api_key || '');
         setVoiceOn(res.neva_voice_enabled !== false);
@@ -100,6 +102,7 @@ export default function Settings() {
         default_geofence_radius: String(defaultGeofenceRadius),
         unsplash_api_key: unsplashApiKey,
         serpapi_key: serpapiKey,
+        tavily_api_key: tavilyKey,
         experiences_country_mode: countryMode,
         exchangerate_api_key: fxKey,
         neva_voice_enabled: voiceOn,
@@ -189,6 +192,13 @@ export default function Settings() {
             value={serpapiKey}
             onChange={setSerpapiKey}
             placeholder="SerpApi Private Key (Google Flights & Hotels)"
+          />
+          <SecretField
+            label="Tavily API Key"
+            tag="NearBuzz events & food offers"
+            value={tavilyKey}
+            onChange={setTavilyKey}
+            placeholder="tvly-..."
           />
           <SecretField
             label="Unsplash API Key"

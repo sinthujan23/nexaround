@@ -40,6 +40,11 @@ class CacheService {
     await _prefs.remove('feedback_replies_seen_v1');
     // The open survey for this explorer (FeedbackService.surveyCacheKey).
     await _prefs.remove('survey_current_cache_v1');
+    // NearBuzz's saved answer and which listings the Home card showed
+    // (NearbuzzService.userKeys).
+    await _prefs.remove('nearbuzz_cache_v1');
+    await _prefs.remove('nearbuzz_shown_ids_v1');
+    await _prefs.remove('nearbuzz_popups_v1');
 
     savedPlacesNotifier.value++;
     favoritePlacesNotifier.value++;

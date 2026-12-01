@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
+import 'package:nexaround_app/core/services/home_popups.dart';
 import 'package:nexaround_app/features/feedback/data/feedback_service.dart';
 import 'package:nexaround_app/features/feedback/feedback_constants.dart';
 import 'package:nexaround_app/features/feedback/presentation/pages/feedback_page.dart';
@@ -132,10 +133,12 @@ class _TellUsButtonState extends State<TellUsButton> with SingleTickerProviderSt
     if (!mounted || _poppedThisRun) return;
     final round = _survey?.round;
     if (round == null || !(_survey?.autoShow ?? false)) return;
-    if (!_onScreen) {
+    // Not now if Home isn't on screen, or the NearBuzz card just came up.
+    if (!_onScreen || HomePopups.busy) {
       _surveyTimer = Timer(_popUpAfter, _maybePopUp);
       return;
     }
+    HomePopups.note();
     _poppedThisRun = true;
     _service.surveyShown(round.id).catchError((_) {});
     _openSurvey(round);

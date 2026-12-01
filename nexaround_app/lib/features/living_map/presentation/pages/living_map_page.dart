@@ -7,6 +7,7 @@ import 'package:nexaround_app/core/constants/api_constants.dart';
 import 'package:nexaround_app/core/constants/place_bands.dart';
 import 'package:nexaround_app/core/utils/place_sections.dart';
 import 'package:nexaround_app/features/feedback/presentation/widgets/tell_us_button.dart';
+import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_home_card.dart';
 import 'package:nexaround_app/core/network/api_client.dart';
 import 'package:nexaround_app/core/widgets/glass_card.dart';
 import 'package:nexaround_app/features/attractions/presentation/pages/attraction_detail_page.dart';
@@ -1342,11 +1343,26 @@ class _LivingMapPageState extends State<LivingMapPage>
               ),
 
               // "Tell us": feedback and the quarterly survey, always in reach.
-              // It steps aside while the nearby-place alert takes its spot.
+              // It steps aside while the nearby-place alert or the NearBuzz
+              // card takes its spot.
               Positioned(
                 right: TellUsButton.right,
                 bottom: TellUsButton.bottom,
-                child: TellUsButton(hidden: _showProximityAlert && masterAttractions.isNotEmpty),
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: NearbuzzHomeCard.visible,
+                  builder: (_, nearbuzzUp, __) => TellUsButton(
+                    hidden: nearbuzzUp || (_showProximityAlert && masterAttractions.isNotEmpty),
+                  ),
+                ),
+              ),
+
+              // NearBuzz: new events and food offers near the explorer, when
+              // the app opens or they come back after a while.
+              const Positioned(
+                left: 16,
+                right: 16,
+                bottom: TellUsButton.bottom,
+                child: NearbuzzHomeCard(),
               ),
 
               // Proximity alert bottom sheet
