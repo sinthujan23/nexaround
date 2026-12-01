@@ -228,3 +228,17 @@ def test_new_survey_notice_text():
     assert fb.survey_notice(one)[0] == "Quick survey · 1 minute"
     assert fb.survey_notice(two)[0] == "Quick survey · 2 minutes"
     assert "NexARound" in fb.survey_notice(one)[1]
+
+
+def test_pay_answer_rules():
+    # Client, 2026-12-01: "Yes" asks no price; "Maybe" needs one.
+    assert fb.check_pay("yes", None, []) == (None, [])
+    assert fb.check_pay("yes", "5to8", []) == ("5to8", [])      # app 1.0.25 still sends one
+    assert fb.check_pay("yes", "bogus", ["free_apps"]) == (None, [])
+    assert fb.check_pay("maybe", "2to5", ["free_apps"]) == ("2to5", [])
+    assert fb.check_pay("maybe", "lt2", []) == ("lt2", [])       # app 1.0.25 still offers it
+    with pytest.raises(HTTPException):
+        fb.check_pay("maybe", None, [])
+    assert fb.check_pay("no", "2to5", ["free_apps", "free_apps", "nope"]) == (None, ["free_apps"])
+    with pytest.raises(HTTPException):
+        fb.check_pay("sometimes", None, [])

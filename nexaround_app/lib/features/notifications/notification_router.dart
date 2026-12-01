@@ -133,13 +133,14 @@ class NotificationRouter {
   /// The open survey, unless this explorer already answered it or it closed.
   static Future<void> _openSurvey(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
-    final SurveyState s;
+    SurveyState? s;
     try {
       s = await FeedbackService().currentSurvey();
     } catch (_) {
-      return; // offline: the Tell us button still offers it later
+      // Offline: the survey saved on the phone, if there is one.
+      s = await FeedbackService.savedSurvey();
     }
-    if (!context.mounted) return;
+    if (s == null || !context.mounted) return;
     final round = s.round;
     if (round == null || s.answered) {
       messenger.showSnackBar(SnackBar(

@@ -64,6 +64,7 @@ class _TellUsButtonState extends State<TellUsButton> with SingleTickerProviderSt
   void initState() {
     super.initState();
     _tipTimer = Timer(const Duration(seconds: 2), _maybeShowTip);
+    _showSaved();
     _loadSurvey();
     FeedbackService.surveyRevision.addListener(_loadSurvey);
   }
@@ -84,6 +85,19 @@ class _TellUsButtonState extends State<TellUsButton> with SingleTickerProviderSt
       TickerMode.of(context) &&
       (ModalRoute.of(context)?.isCurrent ?? false) &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  /// What the phone saved last time: the "1", the menu and "1 new" show at
+  /// once while the fresh state loads. Never pops the survey up by itself.
+  Future<void> _showSaved() async {
+    final saved = await FeedbackService.savedSurvey();
+    if (!mounted || saved == null || _survey != null) return;
+    final fresh = saved.showTicket && await FeedbackService.savedNewReplies();
+    if (!mounted || _survey != null) return;
+    setState(() {
+      _survey = saved;
+      _newReplies = fresh;
+    });
+  }
 
   /// Reloaded after the survey is answered or snoozed, so the "1" and the
   /// menu's survey item go away.
@@ -150,7 +164,7 @@ class _TellUsButtonState extends State<TellUsButton> with SingleTickerProviderSt
     await prefs.setBool(_tipSeenKey, true);
     if (!mounted) return;
     setState(() => _tip = true);
-    _tipTimer = Timer(const Duration(seconds: 9), _hideTip);
+    _tipTimer = Timer(const Duration(seconds: 6), _hideTip);
     // A soft ring pulses three times, then stops for good.
     for (var i = 0; i < 3 && mounted && _tip; i++) {
       try {
@@ -218,8 +232,8 @@ class _TellUsButtonState extends State<TellUsButton> with SingleTickerProviderSt
           child: _tip
               ? Padding(
                   key: const ValueKey('tip'),
-                  padding: const EdgeInsets.only(right: 10, bottom: 18),
-                  child: _Tip(onClose: _hideTip),
+                  padding: const EdgeInsets.only(right: 10, bottom: 20),
+                  child: _Tip(onTap: _openMenu),
                 )
               : const SizedBox.shrink(key: ValueKey('no-tip')),
         ),
@@ -365,71 +379,61 @@ class _Circle extends StatelessWidget {
 }
 
 /// "NEW · Tell us what you want", shown once beside the button.
+/// The first-time tip beside the button, like a message arriving from the
+/// team, with typing dots: "Hi there! Got a minute? · Tell us what you want"
+/// (client, 2026-12-01: no "Got it"). It fades away by itself after a few
+/// seconds; tapping it opens Tell us.
 class _Tip extends StatelessWidget {
-  const _Tip({required this.onClose});
-  final VoidCallback onClose;
-
-  static const _dark = Color(0xFF0B2A2A);
+  const _Tip({required this.onTap});
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onClose,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Container(
-            width: 214,
-            padding: const EdgeInsets.fromLTRB(15, 13, 15, 13),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(20),
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFF0F3A3A), Color(0xFF0A2626)],
-              ),
-              boxShadow: const [BoxShadow(color: Color(0x4D000000), blurRadius: 30, offset: Offset(0, 14))],
+    return Semantics(
+      button: true,
+      label: 'Hi there! Got a minute? Tell us what you want',
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            // A speech bubble: the small corner points at the button.
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(18),
+              topRight: Radius.circular(18),
+              bottomLeft: Radius.circular(18),
+              bottomRight: Radius.circular(6),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(color: FeedbackVocab.mint, borderRadius: BorderRadius.circular(99)),
-                  child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(Icons.auto_awesome_rounded, size: 12, color: Color(0xFF063B3B)),
-                    SizedBox(width: 4),
-                    Text('NEW',
-                        style: TextStyle(
-                            fontSize: 10.5, fontWeight: FontWeight.w800, letterSpacing: 1, color: Color(0xFF063B3B))),
-                  ]),
-                ),
-                const SizedBox(height: 7),
-                const Text('Tell us what you want',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, height: 1.2, color: Colors.white)),
-                const SizedBox(height: 4),
-                Text('Suggestions, problems or wishes. The team reads every one.',
-                    style: TextStyle(fontSize: 12.8, height: 1.35, color: Colors.white.withValues(alpha: 0.78))),
-                const SizedBox(height: 10),
-                const Text('Got it', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: FeedbackVocab.mint)),
-              ],
-            ),
+            border: Border.all(color: const Color(0xFFE6ECEB)),
+            boxShadow: const [BoxShadow(color: Color(0x38003C3C), blurRadius: 28, offset: Offset(0, 12))],
           ),
-          // The pointer towards the button.
-          Positioned(
-            right: -6,
-            bottom: 22,
-            child: Transform.rotate(
-              angle: 0.785,
-              child: Container(
-                width: 14,
-                height: 14,
-                decoration: BoxDecoration(color: _dark, borderRadius: BorderRadius.circular(3)),
-              ),
-            ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Typing dots, gently pulsing one after another.
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                for (var i = 0; i < 3; i++)
+                  Container(
+                    width: 6,
+                    height: 6,
+                    margin: const EdgeInsets.only(right: 3),
+                    decoration: const BoxDecoration(color: Color(0xFFAEBBBA), shape: BoxShape.circle),
+                  )
+                      .animate(onPlay: (c) => c.repeat())
+                      .fade(begin: 0.35, end: 1, delay: (i * 160).ms, duration: 380.ms)
+                      .then()
+                      .fade(begin: 1, end: 0.35, duration: 380.ms),
+              ]),
+              const SizedBox(height: 5),
+              const Text('Hi there! Got a minute?',
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: Color(0xFF14201F))),
+              const SizedBox(height: 1),
+              const Text('Tell us what you want', style: TextStyle(fontSize: 12.5, color: Color(0xFF5B6B6A))),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

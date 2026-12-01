@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -212,21 +213,48 @@ class FeedbackService {
     });
   }
 
+  /// The explorer's messages and the team's replies, newest first. Also kept
+  /// on the phone ([cachedMine]) so the chat shows them at once next time.
   Future<List<MyFeedbackItem>> mine() async {
     final r = await _dio.get('$_base/feedback/mine');
-    return [
-      for (final i in ((r.data as Map)['items'] as List? ?? const []))
-        MyFeedbackItem.fromJson((i as Map).cast<String, dynamic>()),
-    ];
+    final raw = (r.data as Map)['items'] as List? ?? const [];
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(mineCacheKey, jsonEncode(raw));
+    } catch (_) {}
+    return [for (final i in raw) MyFeedbackItem.fromJson((i as Map).cast<String, dynamic>())];
+  }
+
+  /// Cleared on logout (CacheService.clearUserData).
+  static const String mineCacheKey = 'feedback_mine_cache_v1';
+
+  /// The last list [mine] fetched on this phone, or null.
+  static Future<List<MyFeedbackItem>?> cachedMine() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(mineCacheKey);
+      if (saved == null) return null;
+      return [
+        for (final i in jsonDecode(saved) as List) MyFeedbackItem.fromJson((i as Map).cast<String, dynamic>()),
+      ];
+    } catch (_) {
+      return null;
+    }
   }
 
   // ── Team replies: "1 new" on the Tell us menu until the chat is opened ──
 
   static const _repliesSeenKey = 'feedback_replies_seen_v1';
 
-  /// Whether the team replied after the explorer last opened the chat.
-  Future<bool> hasNewReplies() async {
-    final items = await mine();
+  /// Whether the team replied after the explorer last opened the chat
+  /// (asks the server; [savedNewReplies] answers at once from the phone).
+  Future<bool> hasNewReplies() async => _repliedSinceSeen(await mine());
+
+  /// [hasNewReplies] from the messages saved on the phone, for a "1 new"
+  /// that shows without waiting.
+  static Future<bool> savedNewReplies() async => _repliedSinceSeen(await cachedMine() ?? const []);
+
+  static Future<bool> _repliedSinceSeen(List<MyFeedbackItem> items) async {
     DateTime? newest;
     for (final item in items) {
       for (final r in item.replies) {
@@ -278,9 +306,49 @@ class FeedbackService {
 
   // ── Quarterly survey ────────────────────────────────────────────────────
 
+  /// The open survey for this explorer. Also kept on the phone
+  /// ([savedSurvey]) so Home's Tell us button knows it at once next time.
   Future<SurveyState> currentSurvey() async {
     final r = await _dio.get('$_base/survey/current');
-    return SurveyState.fromJson((r.data as Map).cast<String, dynamic>());
+    final data = (r.data as Map).cast<String, dynamic>();
+    await _saveSurvey(data);
+    return SurveyState.fromJson(data);
+  }
+
+  /// Cleared on logout (CacheService.clearUserData).
+  static const String surveyCacheKey = 'survey_current_cache_v1';
+
+  static Future<void> _saveSurvey(Map<String, dynamic> data) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(surveyCacheKey, jsonEncode(data));
+    } catch (_) {}
+  }
+
+  /// The last survey state saved on the phone, or null. It never pops the
+  /// survey up by itself (autoShow is false): only a fresh answer from the
+  /// server may, since the rules ("Later", 3 times) live there.
+  static Future<SurveyState?> savedSurvey() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(surveyCacheKey);
+      if (saved == null) return null;
+      final data = (jsonDecode(saved) as Map).cast<String, dynamic>();
+      return SurveyState.fromJson({...data, 'auto_show': false});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Keeps the saved state in step after answering or "Later", so a reopened
+  /// app doesn't show a "1" for a survey that is done.
+  static Future<void> _updateSavedSurvey(Map<String, dynamic> change) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(surveyCacheKey);
+      if (saved == null) return;
+      await _saveSurvey({...(jsonDecode(saved) as Map).cast<String, dynamic>(), ...change});
+    } catch (_) {}
   }
 
   Future<void> surveyShown(String roundId) async {
@@ -289,24 +357,28 @@ class FeedbackService {
 
   Future<void> surveyLater(String roundId) async {
     await _dio.post('$_base/survey/$roundId/later');
+    await _updateSavedSurvey({'auto_show': false});
     surveyRevision.value++;
   }
 
   Future<void> answerSurvey(String roundId, SurveyAnswer a) async {
     final pays = a.wouldPay == 'yes' || a.wouldPay == 'maybe';
+    // Only "Maybe" asks the price.
+    final priced = a.wouldPay == 'maybe';
     await _dio.post('$_base/survey/$roundId/answer', data: {
       'nps': a.nps,
       'features': a.features.toList(),
       'build_next': a.buildNext,
       if (a.buildNextOther.trim().isNotEmpty) 'build_next_other': a.buildNextOther.trim(),
       'would_pay': a.wouldPay,
-      if (pays) 'price_range': a.priceRange,
+      if (priced) 'price_range': a.priceRange,
       'why_not': pays ? <String>[] : a.whyNot.toList(),
       if (a.comment.trim().isNotEmpty) 'comment': a.comment.trim(),
       // Always sent, even empty: it tells the server this app shows extra
       // questions, so the required ones are checked.
       'extra_answers': a.extra,
     });
+    await _updateSavedSurvey({'answered': true, 'auto_show': false});
     surveyRevision.value++;
   }
 

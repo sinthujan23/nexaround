@@ -79,7 +79,8 @@ class _SurveySheetState extends State<_SurveySheet> {
 
   bool get _canGoOn {
     if (_step == 1) return _a.nps != null;
-    if (_step == 4) return _a.wouldPay != null && (_a.wouldPay == 'no' || _a.priceRange != null);
+    // Only "Maybe" asks the price (client, 2026-12-01).
+    if (_step == 4) return _a.wouldPay != null && (_a.wouldPay != 'maybe' || _a.priceRange != null);
     final q = _extraAt(_step);
     if (q != null && q.required) return _a.extra.containsKey(q.key);
     return true;
@@ -551,100 +552,21 @@ class _SurveySheetState extends State<_SurveySheet> {
 
   // ── Q3: build next, ranked ──────────────────────────────────────────────
 
+  /// "What should we build next?" in the explorer's own words (client,
+  /// 2026-12-01: a text box instead of the list of choices). Optional. Sent
+  /// as build_next_other; app versions up to 1.0.25 still show the choices.
   Widget _buildNext() {
-    final picks = _a.buildNext;
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _question('What should we build next?', 'Pick up to 3, in order${picks.isEmpty ? '' : ' · ${picks.length} picked'}'),
-          for (final o in widget.round.options) _optionRow(o, picks.indexOf(o.key)),
-          const SizedBox(height: 3),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: FeedbackUi.line, width: 1.5),
-            ),
-            child: Row(children: [
-              const Icon(Icons.edit_outlined, size: 20, color: FeedbackVocab.teal),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextField(
-                  controller: _other,
-                  maxLength: 300,
-                  textCapitalization: TextCapitalization.sentences,
-                  decoration: FeedbackUi.plainInput('Something else? Tell us…'),
-                  style: const TextStyle(fontSize: 14.5, color: FeedbackUi.ink),
-                ),
-              ),
-            ]),
+          _question('What should we build next?', 'Optional · in your own words'),
+          _ExtraTextBox(
+            controller: _other,
+            hint: 'Tell us what you\'d like to see in the app…',
+            onChanged: (_) {},
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _optionRow(SurveyOption o, int rank) {
-    final on = rank >= 0;
-    final full = _a.buildNext.length >= 3;
-    return Semantics(
-      button: true,
-      selected: on,
-      child: GestureDetector(
-        onTap: () => setState(() {
-          if (on) {
-            _a.buildNext.remove(o.key);
-          } else if (!full) {
-            _a.buildNext.add(o.key);
-          }
-        }),
-        child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 150),
-          opacity: !on && full ? 0.5 : 1,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            margin: const EdgeInsets.only(bottom: 7),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: on ? FeedbackVocab.tint : Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: on ? FeedbackVocab.teal : FeedbackUi.line, width: 1.5),
-            ),
-            child: Row(children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(shape: BoxShape.circle, color: on ? FeedbackVocab.teal : FeedbackUi.bg),
-                child: Icon(FeedbackVocab.optionIcon(o.icon), size: 18, color: on ? Colors.white : FeedbackVocab.teal),
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Text(o.label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: FeedbackUi.ink)),
-              ),
-              const SizedBox(width: 8),
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                width: 24,
-                height: 24,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: on ? FeedbackVocab.teal : Colors.transparent,
-                  border: on ? null : Border.all(color: const Color(0xFFD3DCDB), width: 2),
-                ),
-                child: on
-                    ? Text('${rank + 1}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13))
-                    : null,
-              ),
-            ]),
-          ),
-        ),
       ),
     );
   }
@@ -661,7 +583,7 @@ class _SurveySheetState extends State<_SurveySheet> {
           child: GestureDetector(
             onTap: () => setState(() {
               _a.wouldPay = key;
-              if (key == 'no') _a.priceRange = null;
+              if (key != 'maybe') _a.priceRange = null;
             }),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 150),
@@ -682,7 +604,7 @@ class _SurveySheetState extends State<_SurveySheet> {
       );
     }
 
-    final pays = _a.wouldPay == 'yes' || _a.wouldPay == 'maybe';
+    final maybe = _a.wouldPay == 'maybe';
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -696,7 +618,7 @@ class _SurveySheetState extends State<_SurveySheet> {
             payTile('no', Icons.thumb_down_rounded, 'No', const Color(0xFFEF4444)),
           ]),
           const SizedBox(height: 20),
-          if (pays) ..._priceList(),
+          if (maybe) ..._priceList(),
           if (_a.wouldPay == 'no') ..._whyNot(),
         ],
       ),
@@ -710,7 +632,8 @@ class _SurveySheetState extends State<_SurveySheet> {
       const SizedBox(height: 2),
       const Text('In US dollars', style: TextStyle(fontSize: 12.5, color: FeedbackUi.mute)),
       const SizedBox(height: 10),
-      for (final (key, label) in FeedbackVocab.priceRanges)
+      // From $2 (client, 2026-12-01: no "Under $2").
+      for (final (key, label) in FeedbackVocab.priceRanges.where((p) => p.$1 != 'lt2'))
         Semantics(
           button: true,
           selected: _a.priceRange == key,

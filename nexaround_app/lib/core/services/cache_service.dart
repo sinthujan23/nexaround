@@ -34,6 +34,12 @@ class CacheService {
     await _prefs.remove(_vendorPortalKey);
     await _prefs.remove(_tripWalletTripsKey);
     await _prefs.remove(_tripWalletTripKey);
+    // The chat with the NexARound team (FeedbackService.mineCacheKey) and
+    // when its replies were last seen.
+    await _prefs.remove('feedback_mine_cache_v1');
+    await _prefs.remove('feedback_replies_seen_v1');
+    // The open survey for this explorer (FeedbackService.surveyCacheKey).
+    await _prefs.remove('survey_current_cache_v1');
 
     savedPlacesNotifier.value++;
     favoritePlacesNotifier.value++;

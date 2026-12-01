@@ -93,7 +93,17 @@ class _FeedbackPageState extends State<FeedbackPage> {
     super.initState();
     _text.addListener(() => setState(() {}));
     _focus.addListener(() => setState(() {}));
+    _showSaved();
     _loadHistory();
+  }
+
+  /// The messages saved on the phone last time, shown at once while the
+  /// fresh list loads (no spinner: the greeting is already there).
+  Future<void> _showSaved() async {
+    final saved = await FeedbackService.cachedMine();
+    if (!mounted || saved == null || _history != null) return;
+    setState(() => _history = saved.reversed.toList());
+    _toBottom();
   }
 
   @override
@@ -298,16 +308,8 @@ class _FeedbackPageState extends State<FeedbackPage> {
         ),
       ];
     }
-    if (_history == null) {
-      return const [
-        Padding(
-          padding: EdgeInsets.symmetric(vertical: 14),
-          child: Center(
-            child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: FeedbackVocab.teal)),
-          ),
-        ),
-      ];
-    }
+    // Still loading: show nothing here; the greeting below is already usable.
+    if (_history == null) return const [];
     final out = <Widget>[];
     String? lastDay;
     for (final m in _history!) {

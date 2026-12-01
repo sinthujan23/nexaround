@@ -325,6 +325,22 @@ async def snooze(db: AsyncSession, round_id: uuid.UUID, user_id: uuid.UUID) -> N
     await db.commit()
 
 
+def check_pay(would_pay: str, price_range: Optional[str], why_not: list[str]) -> tuple[Optional[str], list[str]]:
+    """The "Would you pay?" answer: the price to keep and the "why not" reasons.
+    Client, 2026-12-01: only "Maybe" asks the price (the app offers $2 and up;
+    app 1.0.25 still offers "Under $2", so it stays accepted). "Yes" asks no
+    price; one sent by app 1.0.25 is kept if valid. "No" asks why not."""
+    if would_pay not in WOULD_PAY:
+        raise HTTPException(status_code=400, detail="Answer whether you would pay.")
+    if would_pay == "maybe":
+        if price_range not in PRICE_RANGES:
+            raise HTTPException(status_code=400, detail="Pick how much a month feels fair.")
+        return price_range, []
+    if would_pay == "yes":
+        return (price_range if price_range in PRICE_RANGES else None), []
+    return None, [w for w in dict.fromkeys(why_not or []) if w in WHY_NOT]
+
+
 async def answer(
     db: AsyncSession, user: User, round_id: uuid.UUID, *, nps: int, features: list[str],
     build_next: list[str], build_next_other: Optional[str], would_pay: str,
@@ -335,15 +351,7 @@ async def answer(
     extra = clean_extra_answers(r.extra_questions or [], extra_answers)
     if not isinstance(nps, int) or not 0 <= nps <= 10:
         raise HTTPException(status_code=400, detail="Pick a number from 0 to 10.")
-    if would_pay not in WOULD_PAY:
-        raise HTTPException(status_code=400, detail="Answer whether you would pay.")
-    if would_pay in ("yes", "maybe"):
-        if price_range not in PRICE_RANGES:
-            raise HTTPException(status_code=400, detail="Pick how much a month feels fair.")
-        why_not = []
-    else:
-        price_range = None
-        why_not = [w for w in dict.fromkeys(why_not or []) if w in WHY_NOT]
+    price_range, why_not = check_pay(would_pay, price_range, why_not)
     keys = [o.get("key") for o in (r.build_next_options or [])]
     picks = [k for k in dict.fromkeys(build_next or []) if k in keys]
     if len(picks) > MAX_BUILD_NEXT_PICKS:
@@ -606,6 +614,7 @@ async def _summary(db: AsyncSession, r: SurveyRound) -> dict:
     pay = {k: sum(1 for x in rows if x.would_pay == k) for k in WOULD_PAY}
     payers = pay["yes"] + pay["maybe"]
     prices = {k: sum(1 for x in rows if x.price_range == k) for k in PRICE_RANGES}
+    priced = sum(prices.values())  # answers that picked a price (Maybe; Yes from app 1.0.25)
     nos = pay["no"]
     why = {k: sum(1 for x in rows if k in (x.why_not or [])) for k in WHY_NOT}
 
@@ -637,7 +646,7 @@ async def _summary(db: AsyncSession, r: SurveyRound) -> dict:
     q_good = sum(c for _, t, c in quick_rows if t == "good")
     q_all = sum(c for _, _, c in quick_rows)
 
-    top_price = max(PRICE_RANGES, key=lambda k: prices[k]) if payers else None
+    top_price = max(PRICE_RANGES, key=lambda k: prices[k]) if priced else None
     active = await _active_explorers(db, r.starts_at, end) if r.starts_at < end else 0
     return {
         "answers": n,
@@ -646,12 +655,12 @@ async def _summary(db: AsyncSession, r: SurveyRound) -> dict:
         "nps": nps,
         "would_pay": {k: _pct(v, n) for k, v in pay.items()},
         "would_pay_pct": _pct(payers, n),
-        "prices": [{"key": k, "pct": _pct(prices[k], payers), "count": prices[k]} for k in PRICE_RANGES],
+        "prices": [{"key": k, "pct": _pct(prices[k], priced), "count": prices[k]} for k in PRICE_RANGES],
         "top_price": top_price,
         "why_not": [{"key": k, "pct": _pct(why[k], nos), "count": why[k]} for k in WHY_NOT],
         "build_next": build,
         "build_next_other": [x.build_next_other for x in sorted(rows, key=lambda x: x.created_at, reverse=True)
-                             if x.build_next_other][:50],
+                             if x.build_next_other][:200],
         "features": features,
         "quick": quick,
         "quick_good_pct": _pct(q_good, q_all),

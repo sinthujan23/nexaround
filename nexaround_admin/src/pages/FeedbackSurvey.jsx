@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../api';
 import {
   AlertCircleIcon, ArrowDownIcon, ArrowUpIcon, BarChartIcon, CalendarIcon, CheckCircleIcon, CheckSquareIcon,
-  ChevronDownIcon, CreditCardIcon, EditIcon, GridIcon, MessageCircleIcon, PlusIcon, QuoteIcon, RadioIcon,
+  ChevronDownIcon, CreditCardIcon, EditIcon, GridIcon, PlusIcon, QuoteIcon, RadioIcon,
   StarIcon, TextLinesIcon, ThumbsUpIcon, TrashIcon, UsersIcon, WrenchIcon,
 } from '../components/Icons';
 import { Drawer, Modal, Switch } from '../components/Kit';
@@ -265,27 +265,30 @@ export function SurveyResults({ notify, onCreate }) {
               sub={`Yes ${pct(data.would_pay.yes)} · Maybe ${pct(data.would_pay.maybe)}`}
               delta={prev && <Delta now={data.would_pay_pct} before={prev.would_pay_pct} unit="%" />} />
             <Kpi Icon={CreditCardIcon} color="#7c3aed" label="Fair price, most picked"
-              value={data.top_price ? PRICE_LABELS[data.top_price] : '—'} sub="a month, among Yes + Maybe" />
+              value={data.top_price ? PRICE_LABELS[data.top_price] : '—'} sub="a month, among those asked (Maybe)" />
             <Kpi Icon={CheckCircleIcon} color="#059669" label={'"Good" quick ratings'} value={pct(data.quick_good_pct)}
               sub={Object.entries(data.quick).filter(([, q]) => q.count).map(([k, q]) => `${QUICK_LABELS[k]} ${pct(q.good_pct)}`).join(' · ') || 'none yet'}
               delta={prev && <Delta now={data.quick_good_pct} before={prev.quick_good_pct} unit="%" />} />
           </div>
 
           <div className="fb-panels">
-            <Panel Icon={WrenchIcon} color="#007a7c" title="What should we build next?" sub="share of answers that picked it · change vs before">
-              <Bars color="#007a7c" rows={data.build_next.map((b) => ({
-                key: b.key, label: b.label, pct: b.pct,
-                delta: prev && prev.build_next[b.key] != null && b.pct != null ? b.pct - prev.build_next[b.key] : null,
-                note: b.first ? `${b.first} picked it first` : null,
-              }))} />
-            </Panel>
+            {/* Picks from the list: only app versions up to 1.0.25 show it; newer ones ask with a text box. */}
+            {data.build_next.some((b) => b.count > 0) && (
+              <Panel Icon={WrenchIcon} color="#007a7c" title="What should we build next? (list)" sub="app 1.0.25 and older · share of answers that picked it">
+                <Bars color="#007a7c" rows={data.build_next.map((b) => ({
+                  key: b.key, label: b.label, pct: b.pct,
+                  delta: prev && prev.build_next[b.key] != null && b.pct != null ? b.pct - prev.build_next[b.key] : null,
+                  note: b.first ? `${b.first} picked it first` : null,
+                }))} />
+              </Panel>
+            )}
             <Panel Icon={GridIcon} color="#2563eb" title="Features people say they use" sub="compare with Feature usage (what they really open)">
               <Bars color="#2563eb" rows={data.features.map((f) => ({
                 key: f.key, label: FEATURE_LABELS[f.key] || f.key, pct: f.pct,
                 delta: prev && prev.features[f.key] != null && f.pct != null ? f.pct - prev.features[f.key] : null,
               }))} />
             </Panel>
-            <Panel Icon={CreditCardIcon} color="#ca8a04" title="Would you pay? How much a month?" sub="price ranges among Yes + Maybe, in USD">
+            <Panel Icon={CreditCardIcon} color="#ca8a04" title="Would you pay? How much a month?" sub="price asked only after Maybe (and Yes on app 1.0.25), in USD">
               <div className="fb-paybar">
                 {[['yes', 'Yes', '#059669'], ['maybe', 'Maybe', '#f59e0b'], ['no', 'No', '#cbd5e1']].map(([k, l, c]) => (
                   data.would_pay[k] ? <div key={k} style={{ width: `${data.would_pay[k]}%`, background: c, color: k === 'no' ? '#475569' : '#fff' }}>{l} {data.would_pay[k]}%</div> : null
@@ -314,7 +317,7 @@ export function SurveyResults({ notify, onCreate }) {
           )}
 
           {data.build_next_other.length > 0 && (
-            <Panel Icon={MessageCircleIcon} color="#0ea5e9" title={'"Something else" ideas'} sub={`${data.build_next_other.length} written under question 3`}>
+            <Panel Icon={WrenchIcon} color="#007a7c" title="What should we build next?" sub={`${data.build_next_other.length} written answer${data.build_next_other.length === 1 ? '' : 's'} · newest first`}>
               <div className="fb-others">{data.build_next_other.map((t, i) => <span key={i} className="fb-other">{t}</span>)}</div>
             </Panel>
           )}
@@ -466,7 +469,7 @@ function RoundEditor({ round, onClose, onSaved, notify }) {
             <span className="fb-xq-link">Edit <ChevronDownIcon size={14} /></span>
           </button>
         ) : (<>
-        <div className="fb-hint">Explorers pick up to 3, in order. {answered
+        <div className="fb-hint">Only app version 1.0.25 and older shows this list; newer versions ask &ldquo;What should we build next?&rdquo; with a text box. Explorers pick up to 3, in order. {answered
           ? 'This survey has answers: you can rename or add choices, not remove them.'
           : 'Up to 15. The list below is a starting suggestion — change it freely.'}</div>
         <div className="fb-options">
