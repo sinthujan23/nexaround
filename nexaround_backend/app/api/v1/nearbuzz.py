@@ -41,7 +41,8 @@ async def nearbuzz(
     if not await config.enabled_for(user.id):
         return {"status": "off", "events": [], "offers": []}
     test = None
-    if await config.is_tester(user.id):
+    tester = await config.is_tester(user.id)
+    if tester:
         test = await testing.spot(db, await config.load())
         if test:
             lat, lng = test["lat"], test["lng"]
@@ -59,6 +60,9 @@ async def nearbuzz(
         "today": today.isoformat(),
         "radius_km": config.RADIUS_KM,
         "days": config.DAYS,
+        # Testers' app shows the Home pop-up every time they come in, so it
+        # can be checked again and again (user, 2026-12-02).
+        "tester": tester,
         **res,
     }
 

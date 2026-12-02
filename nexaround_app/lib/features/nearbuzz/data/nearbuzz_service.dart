@@ -138,7 +138,12 @@ class NearbuzzResult {
     this.place,
     this.events = const [],
     this.offers = const [],
+    this.tester = false,
   });
+
+  /// A NearBuzz tester (Admin › NearBuzz › Testing): the Home pop-up comes
+  /// every time they open or come back to the app, so it can be checked.
+  final bool tester;
 
   /// ready | preparing (first look at this area, a few minutes) | off
   final String status;
@@ -161,6 +166,7 @@ class NearbuzzResult {
       place: NearbuzzItem._str(j['place']),
       events: list(j['events']),
       offers: list(j['offers']),
+      tester: j['tester'] == true,
     );
   }
 }
@@ -284,9 +290,10 @@ class NearbuzzService {
 
   /// Listings the Home card has not shown yet, in the server's order
   /// (nearest first), events and offers mixed so both kinds show.
-  static Future<List<NearbuzzItem>> unseen(NearbuzzResult r) async {
+  /// [all]: every listing, shown before or not (testers).
+  static Future<List<NearbuzzItem>> unseen(NearbuzzResult r, {bool all = false}) async {
     final prefs = await SharedPreferences.getInstance();
-    final shown = (prefs.getStringList(shownKey) ?? const []).toSet();
+    final shown = all ? <String>{} : (prefs.getStringList(shownKey) ?? const []).toSet();
     final events = r.events.where((i) => !shown.contains('${i.id}')).toList();
     final offers = r.offers.where((i) => !shown.contains('${i.id}')).toList();
     final out = <NearbuzzItem>[];

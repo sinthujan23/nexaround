@@ -74,7 +74,9 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
     } else if (state == AppLifecycleState.resumed) {
       final away = _awayAt;
       _awayAt = null;
-      if (away != null && DateTime.now().difference(away) >= NearbuzzHomeCard.awayBefore) {
+      // Testers: every time they come back, however short the time away.
+      final tester = NearbuzzService.latest.value?.tester ?? false;
+      if (away != null && (tester || DateTime.now().difference(away) >= NearbuzzHomeCard.awayBefore)) {
         _tries = 0;
         _schedule(const Duration(seconds: 3), force: true);
       }
@@ -102,10 +104,13 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
     }
     _checking = true;
     try {
-      if (!await NearbuzzService.mayPopUp()) return;
-      final r = await NearbuzzService.load(force: force);
+      var r = await NearbuzzService.load(force: force);
+      // Testers: always the server's newest answer (the admin may have just
+      // changed the test city), and no daily limit or "only new" rule.
+      if (r != null && r.tester && !force) r = await NearbuzzService.load(force: true) ?? r;
       if (r == null || r.off || r.isEmpty || !mounted) return;
-      final fresh = await NearbuzzService.unseen(r);
+      if (!r.tester && !await NearbuzzService.mayPopUp()) return;
+      final fresh = await NearbuzzService.unseen(r, all: r.tester);
       if (fresh.isEmpty || !mounted) return;
       if (!_onScreen || HomePopups.busy) {
         if (++_tries < _maxTries) _schedule(_retry, force: false);
