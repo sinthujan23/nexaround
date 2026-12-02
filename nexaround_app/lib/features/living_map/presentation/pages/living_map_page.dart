@@ -1357,13 +1357,9 @@ class _LivingMapPageState extends State<LivingMapPage>
               ),
 
               // NearBuzz: new events and food offers near the explorer, when
-              // the app opens or they come back after a while.
-              const Positioned(
-                left: 16,
-                right: 16,
-                bottom: TellUsButton.bottom,
-                child: NearbuzzHomeCard(),
-              ),
+              // the app opens or they come back after a while. It dims Home
+              // while it shows and lets every tap through while it doesn't.
+              const Positioned.fill(child: NearbuzzHomeCard()),
 
               // Proximity alert bottom sheet
               if (_showProximityAlert && masterAttractions.isNotEmpty)

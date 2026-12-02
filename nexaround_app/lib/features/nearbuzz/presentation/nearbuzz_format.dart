@@ -46,6 +46,35 @@ class NearbuzzFormat {
     return dist.isEmpty ? place : '$place · $dist';
   }
 
+  static String weekdayShort(DateTime d) => _wd[d.weekday - 1];
+
+  /// "1.7 km", "350 m", or "~13 km" when only the town was placed.
+  static String? km(NearbuzzItem i) {
+    final k = i.distanceKm;
+    if (k == null) return null;
+    final s = k < 1 ? '${(k * 1000).round()} m' : '${k.toStringAsFixed(1)} km';
+    return i.townOnly ? '~$s' : s;
+  }
+
+  /// The coupon's big words: ("25%", "OFF"), ("1+1", "DEAL"), ("FREE", "TREAT").
+  static (String, String) couponWords(NearbuzzItem i) {
+    if (i.discountPercent != null) return ('${i.discountPercent}%', 'OFF');
+    final words = '${i.title} ${i.description ?? ''}'.toLowerCase();
+    if (RegExp(r'buy (1|one) get (1|one)|\bbogo\b|1\s*\+\s*1').hasMatch(words)) return ('1+1', 'DEAL');
+    final pct = RegExp(r'(\d{1,2})\s*%').firstMatch(words);
+    if (pct != null) return ('${pct.group(1)}%', 'OFF');
+    if (words.contains('free')) return ('FREE', 'TREAT');
+    if (words.contains('happy hour')) return ('HAPPY', 'HOUR');
+    if (words.contains('buffet')) return ('BUFFET', 'DEAL');
+    return ('DEAL', '');
+  }
+
+  /// When as two lines for the details grid: ("Fri 4 Dec", "7:30 PM").
+  static (String, String?) whenLines(NearbuzzItem i) {
+    final w = when(i);
+    return (w.isEmpty ? '—' : w, i.isEvent ? i.times : i.validDays);
+  }
+
   /// "Checked 2 h ago".
   static String checked(DateTime? at) {
     if (at == null) return '';

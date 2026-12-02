@@ -18,7 +18,7 @@ from app.api.v1.admin import verify_admin_token
 from app.core.database import get_db
 from app.models.nearbuzz import NearbuzzListing, NearbuzzSource
 from app.models.user import User
-from app.services.nearbuzz import areas, config, serve, web
+from app.services.nearbuzz import areas, config, serve, testing, web
 from app.services.settings_service import SettingsService
 
 router = APIRouter(prefix="/nearbuzz", tags=["NearBuzz"])
@@ -36,12 +36,20 @@ async def nearbuzz(
     """Events and food offers within 20 km, today and the next four days.
 
     `preparing`: this area's pages are being found and read for the first
-    time (a few minutes); the app shows nothing and asks again later."""
+    time (a few minutes); the app shows nothing and asks again later.
+    NearBuzz testers get the test area's answer wherever they are."""
     if not await config.enabled_for(user.id):
         return {"status": "off", "events": [], "offers": []}
+    test = None
+    if await config.is_tester(user.id):
+        test = await testing.spot(db, await config.load())
+        if test:
+            lat, lng = test["lat"], test["lng"]
     area = await areas.touch(user.id, lat, lng, tz_offset)
     today = web.local_today(tz_offset)
     res = await serve.nearby(db, lat, lng, today, area.get("country"))
+    if test:
+        testing.fresh_ids(res)
     status = "ready"
     if not res["events"] and not res["offers"] and not area.get("discovered_at"):
         status = "preparing"
@@ -58,18 +66,22 @@ async def nearbuzz(
 # ── Admin ───────────────────────────────────────────────────────────────────
 
 class NearbuzzSettings(BaseModel):
-    mode: Literal["off", "test", "on"]
+    mode: Literal["off", "on"]
     daily_pages: int
     tavily_monthly: int
     blocked_domains: str
     tavily_key_set: bool
+    testers: str = ""
+    test_area: str = ""
 
 
 class NearbuzzSettingsUpdate(BaseModel):
-    mode: Optional[Literal["off", "test", "on"]] = None
+    mode: Optional[Literal["off", "on"]] = None
     daily_pages: Optional[int] = Field(None, ge=0, le=5000)
     tavily_monthly: Optional[int] = Field(None, ge=0, le=100000)
     blocked_domains: Optional[str] = Field(None, max_length=990)
+    testers: Optional[str] = Field(None, max_length=2000)
+    test_area: Optional[str] = Field(None, max_length=40, pattern=r"^$|^-?\d+\.\d{2}_-?\d+\.\d{2}$")
 
 
 async def _settings() -> NearbuzzSettings:
@@ -77,6 +89,7 @@ async def _settings() -> NearbuzzSettings:
     return NearbuzzSettings(
         mode=cfg["mode"], daily_pages=cfg["daily_pages"], tavily_monthly=cfg["tavily_monthly"],
         blocked_domains=", ".join(sorted(cfg["blocked"])), tavily_key_set=bool(cfg["tavily_key"]),
+        testers=", ".join(cfg.get("testers") or []), test_area=cfg.get("test_area") or "",
     )
 
 
@@ -93,7 +106,7 @@ async def put_settings(
     request.state.audit_detail = {"fields": sorted(k for k, v in data.model_dump().items() if v is not None)}
     s = SettingsService(db)
     if data.mode is not None:
-        await s.set_setting(config.K_MODE, data.mode, "NearBuzz: off / test accounts / everyone")
+        await s.set_setting(config.K_MODE, data.mode, "NearBuzz: off / everyone (testers always see it)")
     if data.daily_pages is not None:
         await s.set_setting(config.K_DAILY_PAGES, str(data.daily_pages), "NearBuzz: pages Gemini may read a day")
     if data.tavily_monthly is not None:
@@ -108,7 +121,53 @@ async def put_settings(
                           NearbuzzSource.domain.like("%." + d)) for d in doms]),
             ).values(status="blocked", last_error="blocked domain"))
             await db.commit()
+    if data.testers is not None:
+        emails = config._emails(data.testers)
+        known = {r[0] for r in (await db.execute(
+            select(func.lower(User.email)).where(func.lower(User.email).in_(emails)))).all()} if emails else set()
+        missing = [e for e in emails if e not in known]
+        if missing:
+            raise HTTPException(status_code=422, detail="No explorer account with: " + ", ".join(missing))
+        before = set((await config.load(force=True)).get("tester_ids") or set())
+        await s.set_setting(config.K_TESTERS, ",".join(emails), "NearBuzz: tester emails (see the test area)")
+        after = set((await config.load(force=True)).get("tester_ids") or set())
+        # Someone taken off the list: forget the test area as their place, so
+        # the morning push doesn't use it; their real place comes back on
+        # their next visit.
+        gone = before - after
+        if gone:
+            try:
+                r = config.redis()
+                for uid in gone:
+                    await r.delete(f"nearbuzz:user:{uid}")
+                await r.zrem("nearbuzz:users", *gone)
+            except Exception:
+                pass
+    if data.test_area is not None:
+        await s.set_setting(config.K_TEST_AREA, data.test_area, "NearBuzz: area testers see (empty = busiest)")
     return await _settings()
+
+
+@admin_router.get("/test-areas")
+async def get_test_areas(db: AsyncSession = Depends(get_db), _=Depends(verify_admin_token)):
+    """Areas with events or offers now, most first, for the testers' area."""
+    cfg = await config.load()
+    lst = await testing.test_areas(db, force=True)
+    using = await testing.spot(db, cfg)
+    return {
+        "areas": [{k: a[k] for k in ("cell", "place", "country", "events", "offers")} for a in lst],
+        "chosen": cfg.get("test_area") or "",
+        "using": {k: using.get(k) for k in ("cell", "place", "country", "events", "offers")} if using else None,
+        "testers_found": len(cfg.get("tester_ids") or ()),
+    }
+
+
+@admin_router.post("/test-push")
+async def test_push(request: Request, db: AsyncSession = Depends(get_db), _=Depends(verify_admin_token)):
+    """The NearBuzz push, now, to the testers."""
+    res = await testing.send_test_push(db)
+    request.state.audit_detail = {"sent": res.get("sent"), "testers": res.get("testers")}
+    return res
 
 
 @admin_router.get("/stats")

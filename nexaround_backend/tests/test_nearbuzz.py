@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 
 from bs4 import BeautifulSoup
 
-from app.services.nearbuzz import areas, config, extract, locate, runner, serve, store, web
+from app.services.nearbuzz import areas, config, extract, locate, runner, serve, store, testing, web
 
 TODAY = date(2026, 12, 1)
 PAGE = ("Saptha Swara is happening on Saturday, 5 December 2026 from 6:30 PM at Musaeus College "
@@ -238,3 +238,37 @@ def test_street_address_beats_a_metro_centre(monkeypatch):
     asyncio.run(locate.place(None, it, "Australia", (-33.87, 151.2), "k"))
     assert it["place_precision"] == "venue" and it["longitude"] == 150.86
     assert locate.km(-33.8688, 151.2093, it["latitude"], it["longitude"]) > 20
+
+
+def test_tester_emails_are_split_and_lowercased():
+    assert config._emails(" A@x.com, b@y.com;\nA@X.com ,, ") == ["a@x.com", "b@y.com"]
+    assert config._emails("") == []
+
+
+def test_testers_get_new_ids_each_minute_for_the_same_listings():
+    res = {"events": [{"id": 12}], "offers": [{"id": 7}]}
+    testing.fresh_ids(res, now=600)
+    first = [res["events"][0]["id"], res["offers"][0]["id"]]
+    assert first == [10 * testing.ID_STEP + 12, 10 * testing.ID_STEP + 7]
+    res2 = {"events": [{"id": 12}], "offers": [{"id": 7}]}
+    testing.fresh_ids(res2, now=660)
+    assert res2["events"][0]["id"] != first[0]
+    assert res2["events"][0]["id"] % testing.ID_STEP == 12
+    assert res2["events"][0]["id"] < 2 ** 53
+
+
+def test_switch_is_off_or_everyone_and_testers_always_see_it(monkeypatch):
+    async def cfg(mode):
+        async def load(force=False):
+            return {"mode": mode}
+        return load
+
+    async def tester(uid):
+        return uid == "t"
+
+    monkeypatch.setattr(config, "is_tester", tester)
+    for mode, uid, want in [("on", "x", True), ("off", "x", False), ("off", "t", True),
+                            ("test", "x", False)]:  # an old stored "test" counts as Off
+        monkeypatch.setattr(config, "load", asyncio.run(cfg(mode)))
+        assert asyncio.run(config.enabled_for(uid)) is want
+    assert config.MODES == ("off", "on")

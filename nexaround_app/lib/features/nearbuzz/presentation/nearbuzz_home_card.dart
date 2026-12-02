@@ -4,11 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:nexaround_app/core/services/home_popups.dart';
 import 'package:nexaround_app/features/nearbuzz/data/nearbuzz_service.dart';
+import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_details_page.dart';
+import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_format.dart';
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_page.dart';
+import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_widgets.dart';
 
 /// The NearBuzz pop-up on Home: up to three new events and food offers near
-/// the explorer, with "See all" (client, 2026-12-01: "pop ups when user comes
-/// back to the app").
+/// the explorer as one big photo card to swipe through over a dimmed Home,
+/// with Later / See all (client, 2026-12-01: "pop ups when user comes back to
+/// the app"; "Magazine" look, idea B, picked 2026-12-02). Home places it
+/// with Positioned.fill; while nothing shows it is an empty box that lets
+/// every tap through.
 ///
 /// It comes up a few seconds after the app opens, and again when the explorer
 /// comes back after [awayBefore] or more — only while Home is what they see,
@@ -41,6 +47,8 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
   bool _checking = false;
   NearbuzzResult? _result;
   List<NearbuzzItem> _items = const [];
+  final _pages = PageController();
+  int _page = 0;
 
   @override
   void initState() {
@@ -56,6 +64,7 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _pages.dispose();
     // Not set here: changing it while the tree is being torn down would
     // rebuild the Tell us button mid-dispose.
     super.dispose();
@@ -112,7 +121,9 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
       setState(() {
         _result = r;
         _items = fresh.take(3).toList();
+        _page = 0;
       });
+      if (_pages.hasClients) _pages.jumpToPage(0);
       NearbuzzHomeCard.visible.value = true;
     } finally {
       _checking = false;
@@ -134,70 +145,196 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
     if (_items.isEmpty) return const SizedBox.shrink();
     final r = _result;
     final total = (r?.events.length ?? 0) + (r?.offers.length ?? 0);
-    return Material(
-      color: Colors.transparent,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF1F7F7),
-          borderRadius: BorderRadius.circular(22),
-          boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 24, offset: Offset(0, 10))],
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _close();
+      },
+      child: Stack(children: [
+        Positioned.fill(
+          child: GestureDetector(
+            onTap: _close,
+            child: ColoredBox(color: Colors.black.withValues(alpha: 0.6)),
+          ).animate().fadeIn(duration: 200.ms),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(color: const Color(0xFF00797B), borderRadius: BorderRadius.circular(10)),
-                child: const Icon(Icons.bolt_rounded, color: Colors.white, size: 18),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Text('NearBuzz', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: Color(0xFF0F172A))),
-                  Text(
-                    r?.place != null ? 'Happening near ${r!.place} this week' : 'Happening near you this week',
-                    style: const TextStyle(fontSize: 12, color: Color(0xFF64748B), fontWeight: FontWeight.w500),
+        Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 26),
+            child: LayoutBuilder(builder: (context, c) {
+              // 420 tall on most phones, less on short ones.
+              final cardH = (c.maxHeight - 150).clamp(260.0, 420.0);
+              return Column(mainAxisSize: MainAxisSize.min, children: [
+                SizedBox(
+                  height: cardH + 14,
+                  child: Stack(clipBehavior: Clip.none, children: [
+                    if (_items.length > 2) _behind(18, 0, 0.55),
+                    if (_items.length > 1) _behind(9, 7, 0.8),
+                    Positioned.fill(
+                      top: 14,
+                      child: PageView.builder(
+                        controller: _pages,
+                        itemCount: _items.length,
+                        onPageChanged: (n) => setState(() => _page = n),
+                        itemBuilder: (_, n) => _card(_items[n]),
+                      ),
+                    ),
+                  ]),
+                ),
+                if (_items.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: List.generate(_items.length, (n) => AnimatedContainer(
+                            duration: const Duration(milliseconds: 200),
+                            margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                            width: n == _page ? 20 : 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: n == _page ? 1 : 0.5),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          )),
+                    ),
+                  ),
+                const SizedBox(height: 14),
+                Row(children: [
+                  Expanded(
+                    flex: 5,
+                    child: SizedBox(
+                      height: 52,
+                      child: FilledButton(
+                        onPressed: _close,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.white.withValues(alpha: 0.95),
+                          foregroundColor: NB.teal,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                          textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5),
+                        ),
+                        child: const Text('Later'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 7,
+                    child: SizedBox(
+                      height: 52,
+                      child: FilledButton(
+                        onPressed: _seeAll,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: NB.teal,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                          textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5),
+                        ),
+                        child: Text(total > 1 ? 'See all $total' : 'See all'),
+                      ),
+                    ),
                   ),
                 ]),
-              ),
-              IconButton(
-                onPressed: _close,
-                icon: const Icon(Icons.close_rounded, color: Color(0xFF64748B)),
-                visualDensity: VisualDensity.compact,
-                tooltip: 'Close',
-              ),
-            ]),
-            const SizedBox(height: 6),
-            ..._items.map((i) => Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: NearbuzzCard(
-                    item: i,
-                    compact: true,
-                    onTap: () {
-                      _close();
-                      showNearbuzzDetails(context, i);
-                    },
-                  ),
-                )),
-            const SizedBox(height: 2),
-            SizedBox(
-              height: 42,
-              child: FilledButton(
-                onPressed: _seeAll,
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF00797B),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
-                ),
-                child: Text(total > _items.length ? 'See all $total' : 'See all'),
+              ]);
+            }),
+          ),
+        ).animate().fadeIn(duration: 250.ms).scale(begin: const Offset(0.94, 0.94), curve: Curves.easeOutCubic),
+      ]),
+    );
+  }
+
+  /// The edge of the next card peeking above the current one.
+  Widget _behind(double inset, double top, double alpha) => Positioned(
+        left: inset,
+        right: inset,
+        top: top,
+        height: 60,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: alpha),
+            borderRadius: BorderRadius.circular(26),
+          ),
+        ),
+      );
+
+  Widget _card(NearbuzzItem i) {
+    final km = NearbuzzFormat.km(i);
+    final chip = i.isEvent
+        ? [NearbuzzFormat.when(i), if (i.times != null) i.times!].where((s) => s.isNotEmpty).join(' · ')
+        : [if (i.discountPercent != null) '${i.discountPercent}% off', NearbuzzFormat.when(i)]
+            .where((s) => s.isNotEmpty)
+            .join(' · ');
+    final title = i.isEvent ? i.title : (i.venue ?? i.title);
+    final sub = i.isEvent
+        ? [i.venue ?? i.town, km, NearbuzzFormat.price(i)].whereType<String>().join(' · ')
+        : [if (i.venue != null) i.title, km].whereType<String>().join(' · ');
+    return GestureDetector(
+      onTap: () {
+        _close();
+        openNearbuzzDetails(context, i);
+      },
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(28),
+        child: Stack(fit: StackFit.expand, children: [
+          NearbuzzPhoto(item: i, iconSize: 64),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: [0, 0.3, 1],
+                colors: [Color(0x40000000), Colors.transparent, Color(0xD9000000)],
               ),
             ),
-          ],
-        ),
+          ),
+          Positioned(
+            top: 16,
+            left: 16,
+            right: 10,
+            child: Row(children: [
+              const Icon(Icons.bolt_rounded, size: 18, color: Colors.white),
+              const SizedBox(width: 4),
+              const Expanded(
+                child: Text('NearBuzz · New near you',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13)),
+              ),
+              Material(
+                color: Colors.black.withValues(alpha: 0.35),
+                shape: const CircleBorder(),
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: _close,
+                  child: const SizedBox(width: 32, height: 32, child: Icon(Icons.close_rounded, size: 18, color: Colors.white)),
+                ),
+              ),
+            ]),
+          ),
+          Positioned(
+            left: 18,
+            right: 18,
+            bottom: 18,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (chip.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20)),
+                  child: Text(chip,
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: NB.ink)),
+                ),
+              const SizedBox(height: 8),
+              Text(title,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800, height: 1.15)),
+              if (sub.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(sub,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 13)),
+                ),
+            ]),
+          ),
+        ]),
       ),
-    ).animate().fadeIn(duration: 250.ms).slideY(begin: 0.25, end: 0, curve: Curves.easeOutCubic);
+    );
   }
 }

@@ -9,13 +9,15 @@ from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
-K_MODE = "nearbuzz"                       # off | test | on
+K_MODE = "nearbuzz"                       # off | on (testers always see it)
 K_DAILY_PAGES = "nearbuzz_daily_pages"    # pages Gemini may read a day
 K_TAVILY_MONTHLY = "nearbuzz_tavily_monthly"
 K_BLOCKED = "nearbuzz_blocked_domains"    # comma-separated
 K_TAVILY_KEY = "tavily_api_key"
+K_TESTERS = "nearbuzz_testers"            # comma-separated emails (Admin › NearBuzz › Testing)
+K_TEST_AREA = "nearbuzz_test_area"        # area cell testers see; "" = the one with most listings
 
-MODES = ("off", "test", "on")
+MODES = ("off", "on")
 DEFAULT_DAILY_PAGES = 400                 # ≈ $0.33/day at most on Flash-Lite
 DEFAULT_TAVILY_MONTHLY = 950              # the free plan has 1,000
 GEO_DAILY = 400                           # NearBuzz's share of Geoapify's free 3,000/day
@@ -64,14 +66,38 @@ async def load(force: bool = False) -> dict:
                 "tavily_key": (await s.get_setting_fresh(K_TAVILY_KEY, "") or "").strip(),
                 "gemini_key": (await s.get_setting_fresh("gemini_api_key", "") or "").strip().strip('"').strip("'"),
                 "geoapify_key": (await s.get_setting_fresh("geoapify_api_key", "") or "").strip(),
+                "testers": _emails(await s.get_setting_fresh(K_TESTERS, "")),
+                "test_area": (await s.get_setting_fresh(K_TEST_AREA, "") or "").strip(),
             }
+            _cfg["tester_ids"] = await _ids_of(db, _cfg["testers"])
             _cfg_at = now
     except Exception as e:
         logger.warning("nearbuzz: could not load settings: %s", e)
         _cfg = _cfg or {"mode": "off", "daily_pages": DEFAULT_DAILY_PAGES,
                         "tavily_monthly": DEFAULT_TAVILY_MONTHLY, "blocked": set(),
-                        "tavily_key": "", "gemini_key": "", "geoapify_key": ""}
+                        "tavily_key": "", "gemini_key": "", "geoapify_key": "",
+                        "testers": [], "test_area": "", "tester_ids": set()}
     return _cfg
+
+
+def _emails(raw) -> list[str]:
+    out: list[str] = []
+    for e in (raw or "").replace("\n", ",").replace(";", ",").split(","):
+        e = e.strip().lower()
+        if e and e not in out:
+            out.append(e)
+    return out
+
+
+async def _ids_of(db, emails: list[str]) -> set[str]:
+    if not emails:
+        return set()
+    from sqlalchemy import func, select
+
+    from app.models.user import User
+
+    rows = await db.execute(select(User.id).where(func.lower(User.email).in_(emails)))
+    return {str(r[0]) for r in rows.all()}
 
 
 def _int(raw, default: int) -> int:
@@ -81,16 +107,19 @@ def _int(raw, default: int) -> int:
         return default
 
 
+async def is_tester(user_id) -> bool:
+    """One of the NearBuzz testers (Admin › NearBuzz › Testing): they always
+    get NearBuzz and see the test area instead of where they are."""
+    return bool(user_id) and str(user_id) in (await load()).get("tester_ids", set())
+
+
 async def enabled_for(user_id) -> bool:
-    """On for everyone, or Test and this is one of the test accounts
-    (Payments › Testing, the same list the plan limits use)."""
+    """On for everyone, or this is a NearBuzz tester (Admin › NearBuzz ›
+    Testing), who sees it even while it is Off. The old "test" setting
+    (Payments › Testing accounts) was dropped on 2026-12-02: one tester
+    list is enough, and it was empty."""
     cfg = await load()
-    if cfg["mode"] == "on":
-        return True
-    if cfg["mode"] == "test" and user_id:
-        from app.services import plan_service
-        return str(user_id) in (await plan_service._load_config()).get("test_ids", set())
-    return False
+    return cfg["mode"] == "on" or await is_tester(user_id)
 
 
 def redis():

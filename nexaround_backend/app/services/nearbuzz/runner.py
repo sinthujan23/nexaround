@@ -297,7 +297,8 @@ def push_text(new: list[dict], place: str | None) -> tuple[str, str]:
     return title[:80], body[:180]
 
 
-async def _notify(uid: str, new: list[dict], place: str | None) -> None:
+async def _notify(uid: str, new: list[dict], place: str | None) -> bool:
+    """Bell line plus push. True when at least one phone took the push."""
     import uuid as _uuid
 
     from app.models.notification import Notification
@@ -309,6 +310,7 @@ async def _notify(uid: str, new: list[dict], place: str | None) -> None:
         db.add(Notification(user_id=user_id, title=title, body=body, type=PUSH_TYPE))
         await db.commit()
         try:
-            await _push_data(db, user_id, title, body, {"type": PUSH_TYPE})
+            return await _push_data(db, user_id, title, body, {"type": PUSH_TYPE})
         except Exception as e:
             logger.warning("nearbuzz: push to %s failed: %s", uid, e)
+            return False
