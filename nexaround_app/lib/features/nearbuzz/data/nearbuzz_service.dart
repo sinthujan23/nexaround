@@ -189,6 +189,15 @@ class NearbuzzService {
   /// Every key here, for CacheService.clearUserData.
   static const userKeys = [cacheKey, shownKey, popUpsKey];
 
+  /// The newest answer this run, saved or fresh — Home's NearBuzz sticker
+  /// shows its count and follows it when the page or the pop-up reloads.
+  static final latest = ValueNotifier<NearbuzzResult?>(null);
+
+  static NearbuzzResult? _publish(NearbuzzResult? r) {
+    if (r != null) latest.value = r;
+    return r;
+  }
+
   /// The saved answer, if any, whatever its age.
   static Future<NearbuzzResult?> saved() async {
     try {
@@ -196,15 +205,28 @@ class NearbuzzService {
       final raw = prefs.getString(cacheKey);
       if (raw == null) return null;
       final entry = jsonDecode(raw) as Map<String, dynamic>;
-      return NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>);
+      return _publish(NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>));
     } catch (_) {
       return null;
     }
   }
 
+  static Future<NearbuzzResult?>? _inFlight;
+
   /// Fresh enough from the phone, else from the server. Null when there is
-  /// no location or no network and nothing saved.
-  static Future<NearbuzzResult?> load({bool force = false}) async {
+  /// no location or no network and nothing saved. Callers asking at the same
+  /// moment (Home's sticker and pop-up) share one request.
+  static Future<NearbuzzResult?> load({bool force = false}) {
+    if (!force && _inFlight != null) return _inFlight!;
+    final f = _load(force: force);
+    if (!force) {
+      _inFlight = f;
+      f.whenComplete(() => _inFlight = null);
+    }
+    return f;
+  }
+
+  static Future<NearbuzzResult?> _load({bool force = false}) async {
     final prefs = await SharedPreferences.getInstance();
     final here = await _where();
     Map<String, dynamic>? entry;
@@ -214,10 +236,10 @@ class NearbuzzService {
     } catch (_) {}
 
     if (!force && entry != null && _stillGood(entry, here)) {
-      return NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>);
+      return _publish(NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>));
     }
     if (here == null) {
-      return entry == null ? null : NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>);
+      return entry == null ? null : _publish(NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>));
     }
     try {
       final res = await ApiClient.instance.get(ApiConstants.nearbuzz, queryParameters: {
@@ -233,10 +255,10 @@ class NearbuzzService {
         'lng': here.$2,
         'data': data,
       }));
-      return NearbuzzResult.fromJson(data);
+      return _publish(NearbuzzResult.fromJson(data));
     } catch (e) {
       debugPrint('NearBuzz: $e');
-      return entry == null ? null : NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>);
+      return entry == null ? null : _publish(NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>));
     }
   }
 

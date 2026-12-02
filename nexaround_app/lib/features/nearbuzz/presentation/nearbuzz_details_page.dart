@@ -4,14 +4,17 @@ import 'package:nexaround_app/core/utils/contact_launcher.dart';
 import 'package:nexaround_app/features/nearbuzz/data/nearbuzz_service.dart';
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_format.dart';
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_widgets.dart';
+import 'package:share_plus/share_plus.dart';
 
 Future<void> openNearbuzzDetails(BuildContext context, NearbuzzItem item) => Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => NearbuzzDetailsPage(item: item)),
     );
 
-/// One listing, full screen (idea B): the photo on top, a white sheet over
-/// it with when / distance / where, and the price with Book (events) or
-/// Get this offer (offers) fixed at the bottom.
+/// One listing, "Poster" layout (D1, picked 2026-12-02): a big photo with
+/// the category, title and date on it; under it a white sheet with the
+/// venue + Directions, the price or offer, the coupon code, and one quiet
+/// "Checked … on <site>" line; one full-width Book / Get this offer button
+/// fixed at the bottom.
 class NearbuzzDetailsPage extends StatelessWidget {
   const NearbuzzDetailsPage({super.key, required this.item});
 
@@ -23,191 +26,231 @@ class NearbuzzDetailsPage extends StatelessWidget {
     ContactLauncher.website('https://www.google.com/maps/dir/?api=1&destination=${i.lat},${i.lng}');
   }
 
+  Future<void> _share(BuildContext buttonContext) async {
+    final i = item;
+    final box = buttonContext.findRenderObject() as RenderBox?;
+    final when = NearbuzzFormat.when(i);
+    final where = i.venue ?? i.town;
+    final text = [
+      i.title,
+      [if (when.isNotEmpty) when, if (where != null) where].join(' · '),
+      i.bookingUrl ?? i.sourceUrl,
+      'Found on NexARound · NearBuzz',
+    ].where((s) => s.isNotEmpty).join('\n');
+    try {
+      await SharePlus.instance.share(ShareParams(
+        text: text,
+        subject: i.title,
+        sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size,
+      ));
+    } catch (e) {
+      debugPrint('NearBuzz share failed: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final i = item;
-    final h = MediaQuery.of(context).size.height;
-    final heroH = (h * 0.44).clamp(280.0, 420.0);
-    final (whenTop, whenSub) = NearbuzzFormat.whenLines(i);
-    final distance = NearbuzzFormat.distanceLine(i);
+    final mq = MediaQuery.of(context);
+    final heroH = (mq.size.height * 0.56).clamp(320.0, 500.0);
+    final bottomPad = mq.padding.bottom;
+    final when = NearbuzzFormat.when(i);
+    final whenLine = [if (when.isNotEmpty) when, if (i.isEvent && i.times != null) i.times!].join(' · ');
     final price = NearbuzzFormat.price(i);
-    final bottomPad = MediaQuery.of(context).padding.bottom;
-
-    String priceLabel;
-    String priceValue;
-    if (i.isEvent) {
-      priceLabel = 'Tickets';
-      priceValue = price ?? 'See page';
-    } else {
-      priceLabel = 'Offer';
-      priceValue = i.discountPercent != null ? '${i.discountPercent}% off' : (price ?? 'See page');
-    }
+    final place = i.venue ?? i.town;
+    final km = NearbuzzFormat.km(i);
+    final placeSub = km != null
+        ? '$km away'
+        : (i.townOnly && i.town != null ? 'In ${i.town}' : (i.distanceKm != null ? 'Very close' : null));
+    final bookingSite = _host(i.bookingUrl);
+    final sourceSite = i.sourceSite ?? _host(i.sourceUrl);
+    final name = NearbuzzFormat.offerName(i);
+    final offerLine = [if (i.discountPercent != null) '${i.discountPercent}% off', if (price != null) price].join(' · ');
 
     return Scaffold(
       backgroundColor: Colors.white,
-      body: Stack(children: [
-        SizedBox(height: heroH + 40, width: double.infinity, child: NearbuzzPhoto(item: i, iconSize: 64)),
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 120,
-          child: const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0x55000000), Colors.transparent],
-              ),
-            ),
-          ),
-        ),
-        Positioned.fill(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.only(top: heroH, bottom: 110 + bottomPad),
-            child: Container(
-              constraints: BoxConstraints(minHeight: h - heroH),
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
-              ),
-              padding: const EdgeInsets.fromLTRB(22, 22, 22, 12),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                _pill(i.category ?? (i.isEvent ? 'Event' : 'Food offer')),
-                const SizedBox(height: 8),
-                Text(i.title,
-                    style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: NB.ink, height: 1.15)),
-                const SizedBox(height: 6),
-                _checked(i),
-                const SizedBox(height: 16),
-                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Expanded(child: _tile(i.isEvent ? 'When' : 'Valid', whenTop, whenSub)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _tile('Distance', distance, null,
-                        action: (i.lat != null && i.lng != null) ? 'Directions' : null, onAction: _directions),
+      // StackFit.expand: the Stack fills the screen. Without it the Stack took
+      // the photo's height, which put the Book bar under the photo and cut
+      // the title and details off (client screenshot, 2026-12-02).
+      body: Stack(fit: StackFit.expand, children: [
+        SingleChildScrollView(
+          padding: EdgeInsets.only(bottom: 96 + bottomPad),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            // The poster: photo, then title and date on a dark fade.
+            SizedBox(
+              height: heroH,
+              child: Stack(fit: StackFit.expand, children: [
+                NearbuzzPhoto(item: i, iconSize: 72),
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: [0, 0.22, 0.5, 1],
+                      colors: [Color(0x59000000), Colors.transparent, Colors.transparent, Color(0xD9000000)],
+                    ),
                   ),
-                ]),
-                const SizedBox(height: 10),
-                _tile('Where', [if (i.chainOffer) 'Nearest:', i.venue ?? i.town ?? '—'].join(' '),
-                    i.address ?? (i.townOnly ? 'In ${i.town} (exact place not on the page)' : i.town)),
-                if (!i.isEvent && i.couponCode != null) ...[
-                  const SizedBox(height: 12),
-                  _CopyCode(code: i.couponCode!),
-                ],
-                if (i.description != null) ...[
-                  const SizedBox(height: 16),
-                  Text(i.description!, style: const TextStyle(fontSize: 14.5, color: NB.muted, height: 1.5)),
-                ],
-                if (i.conditions != null) ...[
-                  const SizedBox(height: 14),
-                  const Text('Conditions', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: NB.ink)),
-                  const SizedBox(height: 4),
-                  Text(i.conditions!, style: const TextStyle(fontSize: 13.5, color: NB.muted, height: 1.45)),
-                ],
-                const SizedBox(height: 18),
-                const Text(
-                  'Read from a public web page — confirm with the venue before you go.',
-                  style: TextStyle(fontSize: 11.5, color: NB.muted),
+                ),
+                Positioned(
+                  left: 20,
+                  right: 20,
+                  bottom: 44,
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(i.category ?? (i.isEvent ? 'Event' : 'Food offer'),
+                          style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(i.isEvent ? i.title : name,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white, fontSize: 30, fontWeight: FontWeight.w800, height: 1.08)),
+                    if (!i.isEvent && name != i.title)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(i.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: Colors.white.withValues(alpha: 0.92), fontSize: 15)),
+                      ),
+                    if (whenLine.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(whenLine,
+                            style: TextStyle(color: Colors.white.withValues(alpha: 0.92), fontSize: 15)),
+                      ),
+                  ]),
                 ),
               ]),
             ),
-          ),
+            // The white sheet, overlapping the photo's bottom edge.
+            Transform.translate(
+              offset: const Offset(0, -24),
+              child: Container(
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+                ),
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  if (place != null)
+                    _Row(
+                      icon: Icons.place_outlined,
+                      title: [if (i.chainOffer) 'Nearest:', place].join(' '),
+                      sub: [placeSub, if (i.address != null && i.address != place) i.address]
+                          .whereType<String>()
+                          .join(' · '),
+                      action: (i.lat != null && i.lng != null) ? 'Directions' : null,
+                      onAction: _directions,
+                    ),
+                  if (i.isEvent)
+                    _Row(
+                      icon: Icons.confirmation_number_outlined,
+                      title: price ?? 'Tickets',
+                      sub: bookingSite != null && bookingSite != sourceSite
+                          ? 'Tickets on $bookingSite'
+                          : 'See the page for tickets',
+                    )
+                  else
+                    _Row(
+                      icon: Icons.local_offer_outlined,
+                      title: offerLine.isEmpty ? i.title : offerLine,
+                      sub: [if (when.isNotEmpty) when, if (i.validDays != null) i.validDays!].join(' · '),
+                    ),
+                  if (!i.isEvent && i.couponCode != null) ...[
+                    const SizedBox(height: 12),
+                    _CopyCode(code: i.couponCode!),
+                  ],
+                  if (i.description != null && i.description!.trim() != i.title) ...[
+                    const SizedBox(height: 14),
+                    Text(i.description!, style: const TextStyle(fontSize: 14.5, color: NB.muted, height: 1.5)),
+                  ],
+                  if (i.conditions != null) ...[
+                    const SizedBox(height: 12),
+                    Text('Conditions: ${i.conditions!}',
+                        style: const TextStyle(fontSize: 13, color: NB.muted, height: 1.45)),
+                  ],
+                  const SizedBox(height: 14),
+                  GestureDetector(
+                    onTap: () => ContactLauncher.website(i.sourceUrl),
+                    child: Row(children: [
+                      const Icon(Icons.verified_outlined, size: 16, color: NB.teal),
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: Text.rich(
+                          TextSpan(children: [
+                            TextSpan(text: '${NearbuzzFormat.checked(i.checkedAt)} on '),
+                            TextSpan(
+                              text: sourceSite ?? 'the source page',
+                              style: const TextStyle(
+                                  color: NB.teal, fontWeight: FontWeight.w600, decoration: TextDecoration.underline),
+                            ),
+                          ]),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12.5, color: NB.muted),
+                        ),
+                      ),
+                    ]),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text('Details can change — confirm with the venue before you go.',
+                      style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8))),
+                ]),
+              ),
+            ),
+          ]),
         ),
+        // Back and share stay put while the page scrolls.
         Positioned(
-          top: MediaQuery.of(context).padding.top + 8,
+          top: mq.padding.top + 8,
           left: 16,
           child: _circle(Icons.arrow_back_ios_new_rounded, () => Navigator.of(context).maybePop()),
         ),
+        Positioned(
+          top: mq.padding.top + 8,
+          right: 16,
+          child: Builder(builder: (b) => _circle(Icons.ios_share_rounded, () => _share(b))),
+        ),
+        // One full-width button.
         Positioned(
           left: 0,
           right: 0,
           bottom: 0,
           child: Container(
-            padding: EdgeInsets.fromLTRB(20, 14, 20, 14 + bottomPad),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              border: Border(top: BorderSide(color: NB.line)),
-            ),
-            child: Row(children: [
-              Flexible(
-                child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(priceLabel, style: const TextStyle(fontSize: 11.5, color: NB.muted)),
-                  Text(priceValue,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: NB.ink)),
-                ]),
-              ),
-              const SizedBox(width: 14),
-              SizedBox(
-                height: 52,
-                width: 190,
-                child: FilledButton(
-                  onPressed: () => ContactLauncher.website(i.bookingUrl ?? i.sourceUrl),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: NB.teal,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5),
-                  ),
-                  child: Text(i.isEvent ? 'Book tickets' : 'Get this offer'),
+            padding: EdgeInsets.fromLTRB(18, 12, 18, 12 + bottomPad),
+            decoration: const BoxDecoration(color: Colors.white, border: Border(top: BorderSide(color: NB.line))),
+            child: SizedBox(
+              height: 54,
+              child: FilledButton.icon(
+                onPressed: () => ContactLauncher.website(i.bookingUrl ?? i.sourceUrl),
+                icon: Icon(i.isEvent ? Icons.confirmation_number_outlined : Icons.local_offer_outlined, size: 20),
+                label: Text(i.isEvent ? 'Book tickets' : 'Get this offer'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: NB.teal,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
                 ),
               ),
-            ]),
+            ),
           ),
         ),
       ]),
     );
   }
 
-  static Widget _pill(String text) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(color: NB.tealTint, borderRadius: BorderRadius.circular(20)),
-        child: Text(text, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: NB.teal)),
-      );
-
-  Widget _checked(NearbuzzItem i) => GestureDetector(
-        onTap: () => ContactLauncher.website(i.sourceUrl),
-        child: Row(children: [
-          const Icon(Icons.verified_outlined, size: 15, color: NB.teal),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text.rich(
-              TextSpan(children: [
-                TextSpan(text: '${NearbuzzFormat.checked(i.checkedAt)} on '),
-                TextSpan(
-                  text: i.sourceSite ?? 'the source page',
-                  style: const TextStyle(color: NB.teal, fontWeight: FontWeight.w600, decoration: TextDecoration.underline),
-                ),
-              ]),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12.5, color: NB.muted),
-            ),
-          ),
-        ]),
-      );
-
-  static Widget _tile(String label, String top, String? sub, {String? action, VoidCallback? onAction}) => Container(
-        width: double.infinity,
-        padding: const EdgeInsets.fromLTRB(12, 11, 12, 12),
-        decoration: BoxDecoration(color: const Color(0xFFF6F8F9), borderRadius: BorderRadius.circular(16)),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label, style: const TextStyle(fontSize: 11.5, color: NB.muted, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 2),
-          Text(top, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: NB.ink)),
-          if (sub != null && sub.isNotEmpty)
-            Text(sub, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: NB.ink)),
-          if (action != null)
-            GestureDetector(
-              onTap: onAction,
-              child: Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(action, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: NB.teal)),
-              ),
-            ),
-        ]),
-      );
+  static String? _host(String? url) {
+    if (url == null) return null;
+    final h = Uri.tryParse(url)?.host;
+    if (h == null || h.isEmpty) return null;
+    return h.startsWith('www.') ? h.substring(4) : h;
+  }
 
   static Widget _circle(IconData icon, VoidCallback onTap) => Material(
         color: Colors.white.withValues(alpha: 0.92),
@@ -217,6 +260,57 @@ class NearbuzzDetailsPage extends StatelessWidget {
           onTap: onTap,
           child: SizedBox(width: 40, height: 40, child: Icon(icon, size: 18, color: NB.ink)),
         ),
+      );
+}
+
+/// One line of the sheet: teal icon, bold line, grey line, optional action.
+class _Row extends StatelessWidget {
+  const _Row({required this.icon, required this.title, this.sub, this.action, this.onAction});
+
+  final IconData icon;
+  final String title;
+  final String? sub;
+  final String? action;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0xFFF1F5F9)))),
+        child: Row(children: [
+          Icon(icon, size: 22, color: NB.teal),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: NB.ink)),
+              if (sub != null && sub!.isNotEmpty)
+                Text(sub!,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12.5, color: NB.muted)),
+            ]),
+          ),
+          if (action != null)
+            Material(
+              color: NB.tealTint,
+              borderRadius: BorderRadius.circular(20),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: onAction,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    const Icon(Icons.directions_outlined, size: 15, color: NB.teal),
+                    const SizedBox(width: 4),
+                    Text(action!, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: NB.teal)),
+                  ]),
+                ),
+              ),
+            ),
+        ]),
       );
 }
 

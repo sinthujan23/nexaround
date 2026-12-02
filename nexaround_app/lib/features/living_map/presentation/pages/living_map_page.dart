@@ -8,6 +8,7 @@ import 'package:nexaround_app/core/constants/place_bands.dart';
 import 'package:nexaround_app/core/utils/place_sections.dart';
 import 'package:nexaround_app/features/feedback/presentation/widgets/tell_us_button.dart';
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_home_card.dart';
+import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_badge_sticker.dart';
 import 'package:nexaround_app/core/network/api_client.dart';
 import 'package:nexaround_app/core/widgets/glass_card.dart';
 import 'package:nexaround_app/features/attractions/presentation/pages/attraction_detail_page.dart';
@@ -1012,7 +1013,9 @@ class _LivingMapPageState extends State<LivingMapPage>
                       flexibleSpace: Container(
                         color: AppColors.background.withOpacity(0.95),
                       ),
-                      title: _buildExploringCard(),
+                      // EXPLORING (tap: change location) with the red NearBuzz
+                      // sticker on its corner (tap: NearBuzz).
+                      title: NearbuzzBadgeSticker(child: _buildExploringCard()),
                       actions: [
                         Padding(
                           padding: const EdgeInsets.only(right: 24),

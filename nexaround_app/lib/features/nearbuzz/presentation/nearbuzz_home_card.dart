@@ -9,22 +9,22 @@ import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_format.dar
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_page.dart';
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_widgets.dart';
 
-/// The NearBuzz pop-up on Home: up to three new events and food offers near
-/// the explorer as one big photo card to swipe through over a dimmed Home,
-/// with Later / See all (client, 2026-12-01: "pop ups when user comes back to
-/// the app"; "Magazine" look, idea B, picked 2026-12-02). Home places it
-/// with Positioned.fill; while nothing shows it is an empty box that lets
-/// every tap through.
+/// The NearBuzz pop-up on Home, "Bottom sheet" (P1, picked 2026-12-02): a
+/// sheet slides up with a pulsing dot, "Happening near you · <place>", a row
+/// of small photo cards and See all. Swipe down, tap outside or × closes it;
+/// Home stays visible above it. (Client, 2026-12-01: "pop ups when user
+/// comes back to the app".)
 ///
 /// It comes up a few seconds after the app opens, and again when the explorer
 /// comes back after [awayBefore] or more — only while Home is what they see,
 /// only when something is new since the last pop-up, at most
 /// NearbuzzService.popUpsPerDay times a day, and never on top of (or right
-/// after) the survey pop-up (HomePopups).
+/// after) the survey pop-up (HomePopups). The widget itself draws nothing:
+/// Home keeps it mounted for its timers, and the sheet is a modal route.
 class NearbuzzHomeCard extends StatefulWidget {
   const NearbuzzHomeCard({super.key});
 
-  /// True while the card is up, so the Tell us button can step aside.
+  /// True while the sheet is up, so the Tell us button can step aside.
   static final visible = ValueNotifier<bool>(false);
 
   static const awayBefore = Duration(hours: 2);
@@ -37,6 +37,7 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
   static const _afterOpen = Duration(seconds: 4);
   static const _retry = Duration(seconds: 15);
   static const _maxTries = 8;
+  static const _maxCards = 6;
 
   /// One launch check per app run, whichever Home widget does it.
   static bool _launchChecked = false;
@@ -45,10 +46,7 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
   DateTime? _awayAt;
   int _tries = 0;
   bool _checking = false;
-  NearbuzzResult? _result;
-  List<NearbuzzItem> _items = const [];
-  final _pages = PageController();
-  int _page = 0;
+  bool _showing = false;
 
   @override
   void initState() {
@@ -64,7 +62,6 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
-    _pages.dispose();
     // Not set here: changing it while the tree is being torn down would
     // rebuild the Tell us button mid-dispose.
     super.dispose();
@@ -98,7 +95,7 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
   Future<void> _check({required bool force}) async {
-    if (!mounted || _checking || _items.isNotEmpty) return;
+    if (!mounted || _checking || _showing) return;
     if (!_onScreen || HomePopups.busy) {
       if (++_tries < _maxTries) _schedule(_retry, force: force);
       return;
@@ -118,223 +115,213 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
       await NearbuzzService.notePopUp();
       await NearbuzzService.markShown(r);
       if (!mounted) return;
-      setState(() {
-        _result = r;
-        _items = fresh.take(3).toList();
-        _page = 0;
-      });
-      if (_pages.hasClients) _pages.jumpToPage(0);
-      NearbuzzHomeCard.visible.value = true;
+      unawaited(_showSheet(r, fresh.take(_maxCards).toList()));
     } finally {
       _checking = false;
     }
   }
 
-  void _close() {
-    setState(() => _items = const []);
+  Future<void> _showSheet(NearbuzzResult r, List<NearbuzzItem> items) async {
+    _showing = true;
+    NearbuzzHomeCard.visible.value = true;
+    // What the explorer tapped inside the sheet, opened once it has closed.
+    NearbuzzItem? picked;
+    var seeAll = false;
+    await showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      // The sheet draws its own handle; the theme's would make two.
+      showDragHandle: false,
+      backgroundColor: Colors.white,
+      barrierColor: Colors.black.withValues(alpha: 0.3),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+      builder: (sheet) => _NearbuzzSheet(
+        result: r,
+        items: items,
+        onOpen: (i) {
+          picked = i;
+          Navigator.of(sheet).pop();
+        },
+        onSeeAll: () {
+          seeAll = true;
+          Navigator.of(sheet).pop();
+        },
+      ),
+    );
+    _showing = false;
     NearbuzzHomeCard.visible.value = false;
-  }
-
-  Future<void> _seeAll() async {
-    _close();
-    await openNearbuzzPage(context);
+    if (!mounted) return;
+    if (picked != null) {
+      unawaited(openNearbuzzDetails(context, picked!));
+    } else if (seeAll) {
+      unawaited(openNearbuzzPage(context));
+    }
   }
 
   @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+class _NearbuzzSheet extends StatelessWidget {
+  const _NearbuzzSheet({required this.result, required this.items, required this.onOpen, required this.onSeeAll});
+
+  final NearbuzzResult result;
+  final List<NearbuzzItem> items;
+  final ValueChanged<NearbuzzItem> onOpen;
+  final VoidCallback onSeeAll;
+
+  @override
   Widget build(BuildContext context) {
-    if (_items.isEmpty) return const SizedBox.shrink();
-    final r = _result;
-    final total = (r?.events.length ?? 0) + (r?.offers.length ?? 0);
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _close();
-      },
-      child: Stack(children: [
-        Positioned.fill(
-          child: GestureDetector(
-            onTap: _close,
-            child: ColoredBox(color: Colors.black.withValues(alpha: 0.6)),
-          ).animate().fadeIn(duration: 200.ms),
-        ),
-        Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 26),
-            child: LayoutBuilder(builder: (context, c) {
-              // 420 tall on most phones, less on short ones.
-              final cardH = (c.maxHeight - 150).clamp(260.0, 420.0);
-              return Column(mainAxisSize: MainAxisSize.min, children: [
-                SizedBox(
-                  height: cardH + 14,
-                  child: Stack(clipBehavior: Clip.none, children: [
-                    if (_items.length > 2) _behind(18, 0, 0.55),
-                    if (_items.length > 1) _behind(9, 7, 0.8),
-                    Positioned.fill(
-                      top: 14,
-                      child: PageView.builder(
-                        controller: _pages,
-                        itemCount: _items.length,
-                        onPageChanged: (n) => setState(() => _page = n),
-                        itemBuilder: (_, n) => _card(_items[n]),
-                      ),
-                    ),
-                  ]),
-                ),
-                if (_items.length > 1)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: List.generate(_items.length, (n) => AnimatedContainer(
-                            duration: const Duration(milliseconds: 200),
-                            margin: const EdgeInsets.symmetric(horizontal: 2.5),
-                            width: n == _page ? 20 : 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: n == _page ? 1 : 0.5),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                          )),
-                    ),
-                  ),
-                const SizedBox(height: 14),
-                Row(children: [
-                  Expanded(
-                    flex: 5,
-                    child: SizedBox(
-                      height: 52,
-                      child: FilledButton(
-                        onPressed: _close,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.white.withValues(alpha: 0.95),
-                          foregroundColor: NB.teal,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                          textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5),
-                        ),
-                        child: const Text('Later'),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    flex: 7,
-                    child: SizedBox(
-                      height: 52,
-                      child: FilledButton(
-                        onPressed: _seeAll,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: NB.teal,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                          textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5),
-                        ),
-                        child: Text(total > 1 ? 'See all $total' : 'See all'),
-                      ),
-                    ),
-                  ),
-                ]),
-              ]);
-            }),
-          ),
-        ).animate().fadeIn(duration: 250.ms).scale(begin: const Offset(0.94, 0.94), curve: Curves.easeOutCubic),
-      ]),
-    );
-  }
-
-  /// The edge of the next card peeking above the current one.
-  Widget _behind(double inset, double top, double alpha) => Positioned(
-        left: inset,
-        right: inset,
-        top: top,
-        height: 60,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: alpha),
-            borderRadius: BorderRadius.circular(26),
-          ),
-        ),
-      );
-
-  Widget _card(NearbuzzItem i) {
-    final km = NearbuzzFormat.km(i);
-    final chip = i.isEvent
-        ? [NearbuzzFormat.when(i), if (i.times != null) i.times!].where((s) => s.isNotEmpty).join(' · ')
-        : [if (i.discountPercent != null) '${i.discountPercent}% off', NearbuzzFormat.when(i)]
-            .where((s) => s.isNotEmpty)
-            .join(' · ');
-    final title = i.isEvent ? i.title : (i.venue ?? i.title);
-    final sub = i.isEvent
-        ? [i.venue ?? i.town, km, NearbuzzFormat.price(i)].whereType<String>().join(' · ')
-        : [if (i.venue != null) i.title, km].whereType<String>().join(' · ');
-    return GestureDetector(
-      onTap: () {
-        _close();
-        openNearbuzzDetails(context, i);
-      },
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(28),
-        child: Stack(fit: StackFit.expand, children: [
-          NearbuzzPhoto(item: i, iconSize: 64),
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: [0, 0.3, 1],
-                colors: [Color(0x40000000), Colors.transparent, Color(0xD9000000)],
-              ),
+    final total = result.events.length + result.offers.length;
+    final place = result.place;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 10, bottom: 16),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Center(
+            child: Container(
+              width: 40,
+              height: 5,
+              decoration: BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(3)),
             ),
           ),
-          Positioned(
-            top: 16,
-            left: 16,
-            right: 10,
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 8, 0),
             child: Row(children: [
-              const Icon(Icons.bolt_rounded, size: 18, color: Colors.white),
-              const SizedBox(width: 4),
-              const Expanded(
-                child: Text('NearBuzz · New near you',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13)),
+              const _LiveDot(),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('Happening near you',
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: NB.ink)),
+                  Text(place != null ? '$place · this week' : 'This week',
+                      style: const TextStyle(fontSize: 12.5, color: NB.muted)),
+                ]),
               ),
-              Material(
-                color: Colors.black.withValues(alpha: 0.35),
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: _close,
-                  child: const SizedBox(width: 32, height: 32, child: Icon(Icons.close_rounded, size: 18, color: Colors.white)),
-                ),
+              IconButton(
+                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(Icons.close_rounded, color: Color(0xFF94A3B8)),
+                tooltip: 'Close',
               ),
             ]),
           ),
-          Positioned(
-            left: 18,
-            right: 18,
-            bottom: 18,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              if (chip.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20)),
-                  child: Text(chip,
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: NB.ink)),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 172,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              itemCount: items.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemBuilder: (_, n) => _MiniCard(item: items[n], onTap: () => onOpen(items[n]))
+                  .animate()
+                  .fadeIn(delay: (80 * n).ms, duration: 260.ms)
+                  .slideX(begin: 0.15, end: 0, curve: Curves.easeOutCubic),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: SizedBox(
+              height: 52,
+              child: FilledButton(
+                onPressed: onSeeAll,
+                style: FilledButton.styleFrom(
+                  backgroundColor: NB.teal,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
                 ),
-              const SizedBox(height: 8),
-              Text(title,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800, height: 1.15)),
-              if (sub.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(sub,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 13)),
-                ),
-            ]),
+                child: Text(total > 1 ? 'See all $total' : 'See all'),
+              ),
+            ),
           ),
         ]),
       ),
     );
   }
+}
+
+/// A small photo card: date badge (events) or deal sticker (offers), the
+/// name under it.
+class _MiniCard extends StatelessWidget {
+  const _MiniCard({required this.item, required this.onTap});
+
+  final NearbuzzItem item;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final i = item;
+    final (big, small) = NearbuzzFormat.couponWords(i);
+    return GestureDetector(
+      onTap: onTap,
+      child: SizedBox(
+        width: 118,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          SizedBox(
+            height: 140,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Stack(fit: StackFit.expand, children: [
+                NearbuzzPhoto(item: i, iconSize: 30),
+                Positioned(
+                  top: 8,
+                  left: 8,
+                  child: i.isEvent
+                      ? NearbuzzDateBadge(date: i.nextDate ?? i.startDate, small: true)
+                      : Container(
+                          padding: const EdgeInsets.fromLTRB(7, 4, 7, 4),
+                          decoration: BoxDecoration(color: NB.sticker, borderRadius: BorderRadius.circular(10)),
+                          child: Text(small.isEmpty ? big : '$big $small',
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
+                        ),
+                ),
+              ]),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(i.isEvent ? i.title : NearbuzzFormat.offerName(i),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: NB.ink)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// The teal "live" dot with a ring that keeps pulsing out.
+class _LiveDot extends StatelessWidget {
+  const _LiveDot();
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: 22,
+        height: 22,
+        child: Stack(alignment: Alignment.center, children: [
+          Container(
+            width: 10,
+            height: 10,
+            decoration: const BoxDecoration(color: NB.teal, shape: BoxShape.circle),
+          )
+              .animate(onPlay: (c) => c.repeat())
+              .custom(
+                duration: 1400.ms,
+                builder: (_, v, child) => Stack(alignment: Alignment.center, children: [
+                  Container(
+                    width: 10 + 12 * v,
+                    height: 10 + 12 * v,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: NB.teal.withValues(alpha: 0.35 * (1 - v)),
+                    ),
+                  ),
+                  child,
+                ]),
+              ),
+        ]),
+      );
 }
