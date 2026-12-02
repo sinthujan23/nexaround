@@ -241,6 +241,9 @@ class _LivingMapPageState extends State<LivingMapPage>
 
   // The home page, and the Travel Stories row across it.
   final ScrollController _homeScroll = ScrollController();
+
+  /// Ties the NearBuzz sticker to the EXPLORING badge in the header.
+  final LayerLink _nearbuzzLink = LayerLink();
   final ScrollController _storiesScroll = ScrollController();
 
   /// Fires when [_travelStories] changes, for an open Explore page.
@@ -1013,9 +1016,10 @@ class _LivingMapPageState extends State<LivingMapPage>
                       flexibleSpace: Container(
                         color: AppColors.background.withOpacity(0.95),
                       ),
-                      // EXPLORING (tap: change location) with the red NearBuzz
-                      // sticker on its corner (tap: NearBuzz).
-                      title: NearbuzzBadgeSticker(child: _buildExploringCard()),
+                      // EXPLORING (tap: change location). The red NearBuzz
+                      // sticker on its corner is drawn over the page (the app
+                      // bar would clip it) and follows the badge by this link.
+                      title: CompositedTransformTarget(link: _nearbuzzLink, child: _buildExploringCard()),
                       actions: [
                         Padding(
                           padding: const EdgeInsets.only(right: 24),
@@ -1362,7 +1366,10 @@ class _LivingMapPageState extends State<LivingMapPage>
               // NearBuzz: new events and food offers near the explorer, when
               // the app opens or they come back after a while. It dims Home
               // while it shows and lets every tap through while it doesn't.
-              const Positioned.fill(child: NearbuzzHomeCard()),
+              Positioned.fill(child: NearbuzzHomeCard(isActive: widget.isActive)),
+
+              // The red NearBuzz sticker on EXPLORING's bottom-right corner.
+              Positioned(left: 0, top: 0, child: NearbuzzBadgeSticker(link: _nearbuzzLink)),
 
               // Proximity alert bottom sheet
               if (_showProximityAlert && masterAttractions.isNotEmpty)

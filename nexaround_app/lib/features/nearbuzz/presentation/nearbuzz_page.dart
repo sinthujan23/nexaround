@@ -82,7 +82,7 @@ class _NearbuzzPageState extends State<NearbuzzPage> with TracksFeature<Nearbuzz
   }
 
   String get _dayWords => switch (_day) {
-        _Day.all => 'in the next 5 days',
+        _Day.all => 'nearby',
         _Day.today => 'today',
         _Day.tomorrow => 'tomorrow',
         _Day.weekend => 'this weekend',
@@ -193,13 +193,22 @@ class _NearbuzzPageState extends State<NearbuzzPage> with TracksFeature<Nearbuzz
     if (r.off) {
       return [_message(Icons.hourglass_top_rounded, 'Coming soon', 'NearBuzz is not available on your account yet.')];
     }
-    if (r.preparing && r.isEmpty) {
-      return [_message(Icons.travel_explore_rounded, 'Looking around you…',
-          'The first look at this area takes a few minutes. Pull down to refresh soon.')];
-    }
     if (r.isEmpty) {
-      return [_message(Icons.event_busy_rounded, 'Nothing nearby yet',
-          'No events or food offers found within 20 km for the next 5 days.')];
+      // Nothing here (yet): the two sections as empty boxes, one short line each.
+      final looking = r.preparing;
+      return [
+        const SizedBox(height: 4),
+        const NearbuzzSectionTitle(title: 'Events', count: 0),
+        NearbuzzEmptyBox(
+          icon: Icons.celebration_outlined,
+          text: looking ? 'Looking for events…' : 'No events nearby',
+        ),
+        const NearbuzzSectionTitle(title: 'Food offers', count: 0),
+        NearbuzzEmptyBox(
+          icon: Icons.local_offer_outlined,
+          text: looking ? 'Looking for promotions…' : 'No promotions nearby',
+        ),
+      ];
     }
     final events = _pick(r.events);
     final offers = _pick(r.offers);
@@ -223,7 +232,9 @@ class _NearbuzzPageState extends State<NearbuzzPage> with TracksFeature<Nearbuzz
 
   /// The next event big, the two after it smaller (idea 3).
   List<Widget> _events(List<NearbuzzItem> events) {
-    if (events.isEmpty) return [_empty('No events $_dayWords.')];
+    if (events.isEmpty) {
+      return [NearbuzzEmptyBox(icon: Icons.celebration_outlined, text: 'No events $_dayWords')];
+    }
     final more = events.skip(1).take(2).toList();
     return [
       Padding(
@@ -252,7 +263,9 @@ class _NearbuzzPageState extends State<NearbuzzPage> with TracksFeature<Nearbuzz
 
   /// 3 or more: a row of photo tiles (idea 2). 1–2: small coupons (idea 3).
   Widget _offers(List<NearbuzzItem> offers) {
-    if (offers.isEmpty) return _empty('No food offers $_dayWords.');
+    if (offers.isEmpty) {
+      return NearbuzzEmptyBox(icon: Icons.local_offer_outlined, text: 'No promotions $_dayWords');
+    }
     if (offers.length >= _tilesFrom) {
       return SizedBox(
         height: 204,
@@ -280,11 +293,6 @@ class _NearbuzzPageState extends State<NearbuzzPage> with TracksFeature<Nearbuzz
       ]),
     );
   }
-
-  Widget _empty(String text) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: Text(text, style: const TextStyle(color: NB.muted, fontSize: 13.5)),
-      );
 
   Widget _message(IconData icon, String title, String body) => Padding(
         padding: const EdgeInsets.fromLTRB(32, 110, 32, 32),

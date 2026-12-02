@@ -264,16 +264,19 @@ class NearbuzzOfferMini extends StatelessWidget {
 }
 
 class _DashedBorder extends CustomPainter {
-  const _DashedBorder();
+  const _DashedBorder({this.color = NB.amberLine, this.radius = 18});
+
+  final Color color;
+  final double radius;
 
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = NB.amberLine
+      ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5;
     final path = Path()
-      ..addRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(18)));
+      ..addRRect(RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius)));
     for (final PathMetric m in path.computeMetrics()) {
       for (double d = 0; d < m.length; d += 9) {
         canvas.drawPath(m.extractPath(d, d + 5), paint);
@@ -283,6 +286,32 @@ class _DashedBorder extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// An empty section: a dashed box with one short line ("No events nearby").
+class NearbuzzEmptyBox extends StatelessWidget {
+  const NearbuzzEmptyBox({super.key, required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: CustomPaint(
+          painter: const _DashedBorder(color: Color(0xFFCBD5E1), radius: 20),
+          child: Container(
+            height: 104,
+            width: double.infinity,
+            decoration: BoxDecoration(color: const Color(0xFFF8FAFA), borderRadius: BorderRadius.circular(20)),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(icon, size: 28, color: const Color(0xFF94A3B8)),
+              const SizedBox(height: 6),
+              Text(text, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: NB.muted)),
+            ]),
+          ),
+        ),
+      );
 }
 
 /// "Events  [14]  ............  See all ›"

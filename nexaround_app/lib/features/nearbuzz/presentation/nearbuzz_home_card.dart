@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
+import 'package:nexaround_app/core/services/feature_tracker.dart';
 import 'package:nexaround_app/core/services/home_popups.dart';
 import 'package:nexaround_app/features/nearbuzz/data/nearbuzz_service.dart';
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_details_page.dart';
@@ -15,14 +16,25 @@ import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_widgets.da
 /// Home stays visible above it. (Client, 2026-12-01: "pop ups when user
 /// comes back to the app".)
 ///
-/// It comes up a few seconds after the app opens, and again when the explorer
-/// comes back after [awayBefore] or more — only while Home is what they see,
-/// only when something is new since the last pop-up, at most
+/// Explorers: a few seconds after the app opens, and again when they come
+/// back after [awayBefore] or more — only while Home is what they see, only
+/// when something is new since the last pop-up, at most
 /// NearbuzzService.popUpsPerDay times a day, and never on top of (or right
-/// after) the survey pop-up (HomePopups). The widget itself draws nothing:
-/// Home keeps it mounted for its timers, and the sheet is a modal route.
+/// after) the survey pop-up (HomePopups).
+///
+/// NearBuzz testers (user, 2026-12-02: "every time they enter Home, no 5–10 s
+/// delay"): at once, every time Home comes into view — the app opens or comes
+/// back, the Home tab is chosen, or a page on top of Home closes (not the
+/// NearBuzz screens the sheet itself opened) — with what the phone already
+/// has, while the newest answer loads behind it.
+///
+/// The widget itself draws nothing: Home keeps it mounted for its timers, and
+/// the sheet is a modal route.
 class NearbuzzHomeCard extends StatefulWidget {
-  const NearbuzzHomeCard({super.key});
+  const NearbuzzHomeCard({super.key, this.isActive = true});
+
+  /// Home is the selected tab.
+  final bool isActive;
 
   /// True while the sheet is up, so the Tell us button can step aside.
   static final visible = ValueNotifier<bool>(false);
@@ -33,10 +45,14 @@ class NearbuzzHomeCard extends StatefulWidget {
   State<NearbuzzHomeCard> createState() => _NearbuzzHomeCardState();
 }
 
-class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBindingObserver {
+class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBindingObserver, RouteAware {
   static const _afterOpen = Duration(seconds: 4);
   static const _retry = Duration(seconds: 15);
   static const _maxTries = 8;
+  // Testers: at once, and look again quickly while something covers Home.
+  static const _testerNow = Duration(milliseconds: 250);
+  static const _testerRetry = Duration(milliseconds: 700);
+  static const _testerMaxTries = 40;
   static const _maxCards = 6;
 
   /// One launch check per app run, whichever Home widget does it.
@@ -47,6 +63,13 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
   int _tries = 0;
   bool _checking = false;
   bool _showing = false;
+  PageRoute<dynamic>? _route;
+
+  /// A NearBuzz screen the sheet opened is on top: coming back from it is
+  /// not a new visit to Home.
+  bool _ownPageOpen = false;
+
+  bool get _tester => NearbuzzService.latest.value?.tester ?? false;
 
   @override
   void initState() {
@@ -54,13 +77,47 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
     WidgetsBinding.instance.addObserver(this);
     if (!_launchChecked) {
       _launchChecked = true;
-      _schedule(_afterOpen, force: false);
+      _launch();
     }
+  }
+
+  Future<void> _launch() async {
+    final known = NearbuzzService.latest.value ?? await NearbuzzService.saved();
+    _schedule(known?.tester == true ? _testerNow : _afterOpen, force: false);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is PageRoute && route != _route) {
+      if (_route != null) FeatureTracker.routeObserver.unsubscribe(this);
+      _route = route;
+      FeatureTracker.routeObserver.subscribe(this, route);
+    }
+  }
+
+  @override
+  void didUpdateWidget(NearbuzzHomeCard old) {
+    super.didUpdateWidget(old);
+    // Testers: the Home tab was chosen again.
+    if (!old.isActive && widget.isActive && _tester) _enteredHome();
+  }
+
+  @override
+  void didPopNext() {
+    // A page that covered Home has closed.
+    if (_ownPageOpen) {
+      _ownPageOpen = false;
+      return;
+    }
+    if (_tester) _enteredHome();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (_route != null) FeatureTracker.routeObserver.unsubscribe(this);
     _timer?.cancel();
     // Not set here: changing it while the tree is being torn down would
     // rebuild the Tell us button mid-dispose.
@@ -74,13 +131,19 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
     } else if (state == AppLifecycleState.resumed) {
       final away = _awayAt;
       _awayAt = null;
-      // Testers: every time they come back, however short the time away.
-      final tester = NearbuzzService.latest.value?.tester ?? false;
-      if (away != null && (tester || DateTime.now().difference(away) >= NearbuzzHomeCard.awayBefore)) {
+      if (away == null) return;
+      if (_tester) {
+        _enteredHome();
+      } else if (DateTime.now().difference(away) >= NearbuzzHomeCard.awayBefore) {
         _tries = 0;
         _schedule(const Duration(seconds: 3), force: true);
       }
     }
+  }
+
+  void _enteredHome() {
+    _tries = 0;
+    _schedule(_testerNow, force: false);
   }
 
   void _schedule(Duration after, {required bool force}) {
@@ -92,32 +155,49 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
   /// page is open on top of it, and the app is in front.
   bool get _onScreen =>
       mounted &&
+      widget.isActive &&
       TickerMode.of(context) &&
       (ModalRoute.of(context)?.isCurrent ?? false) &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
+  bool _retryLater(bool tester, bool force) {
+    if (++_tries < (tester ? _testerMaxTries : _maxTries)) {
+      _schedule(tester ? _testerRetry : _retry, force: force);
+    }
+    return false;
+  }
+
   Future<void> _check({required bool force}) async {
     if (!mounted || _checking || _showing) return;
-    if (!_onScreen || HomePopups.busy) {
-      if (++_tries < _maxTries) _schedule(_retry, force: force);
+    final tester = _tester;
+    // Testers skip the survey gap: only something on top of Home waits.
+    if (!_onScreen || (!tester && HomePopups.busy)) {
+      _retryLater(tester, force);
       return;
     }
     _checking = true;
     try {
-      var r = await NearbuzzService.load(force: force);
-      // Testers: always the server's newest answer (the admin may have just
-      // changed the test city), and no daily limit or "only new" rule.
-      if (r != null && r.tester && !force) r = await NearbuzzService.load(force: true) ?? r;
+      NearbuzzResult? r;
+      final known = NearbuzzService.latest.value;
+      if (known != null && known.tester && !known.isEmpty) {
+        // Testers: what the phone has, at once; the newest answer loads
+        // behind it (the admin may have just changed the test city).
+        r = known;
+        unawaited(NearbuzzService.load(force: true));
+      } else {
+        r = await NearbuzzService.load(force: force);
+        if (r != null && r.tester && !force) r = await NearbuzzService.load(force: true) ?? r;
+      }
       if (r == null || r.off || r.isEmpty || !mounted) return;
       if (!r.tester && !await NearbuzzService.mayPopUp()) return;
       final fresh = await NearbuzzService.unseen(r, all: r.tester);
       if (fresh.isEmpty || !mounted) return;
-      if (!_onScreen || HomePopups.busy) {
-        if (++_tries < _maxTries) _schedule(_retry, force: false);
+      if (!_onScreen || (!r.tester && HomePopups.busy)) {
+        _retryLater(r.tester, false);
         return;
       }
       HomePopups.note();
-      await NearbuzzService.notePopUp();
+      if (!r.tester) await NearbuzzService.notePopUp();
       await NearbuzzService.markShown(r);
       if (!mounted) return;
       unawaited(_showSheet(r, fresh.take(_maxCards).toList()));
@@ -157,8 +237,10 @@ class _NearbuzzHomeCardState extends State<NearbuzzHomeCard> with WidgetsBinding
     NearbuzzHomeCard.visible.value = false;
     if (!mounted) return;
     if (picked != null) {
+      _ownPageOpen = true;
       unawaited(openNearbuzzDetails(context, picked!));
     } else if (seeAll) {
+      _ownPageOpen = true;
       unawaited(openNearbuzzPage(context));
     }
   }
