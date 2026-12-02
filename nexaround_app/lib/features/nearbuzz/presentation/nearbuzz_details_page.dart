@@ -29,7 +29,7 @@ class NearbuzzDetailsPage extends StatelessWidget {
     final h = MediaQuery.of(context).size.height;
     final heroH = (h * 0.44).clamp(280.0, 420.0);
     final (whenTop, whenSub) = NearbuzzFormat.whenLines(i);
-    final km = NearbuzzFormat.km(i);
+    final distance = NearbuzzFormat.distanceLine(i);
     final price = NearbuzzFormat.price(i);
     final bottomPad = MediaQuery.of(context).padding.bottom;
 
@@ -84,7 +84,7 @@ class NearbuzzDetailsPage extends StatelessWidget {
                   Expanded(child: _tile(i.isEvent ? 'When' : 'Valid', whenTop, whenSub)),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: _tile('Distance', km ?? '—', null,
+                    child: _tile('Distance', distance, null,
                         action: (i.lat != null && i.lng != null) ? 'Directions' : null, onAction: _directions),
                   ),
                 ]),

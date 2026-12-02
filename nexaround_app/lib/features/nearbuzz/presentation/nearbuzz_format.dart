@@ -48,12 +48,36 @@ class NearbuzzFormat {
 
   static String weekdayShort(DateTime d) => _wd[d.weekday - 1];
 
-  /// "1.7 km", "350 m", or "~13 km" when only the town was placed.
+  /// "1.7 km", "350 m", or "~13 km" when only the town was placed. Null
+  /// under 200 m: that close it says nothing ("0 m" on a tester's phone, or a
+  /// town-centre guess), so cards show no pill and details say "Very close".
   static String? km(NearbuzzItem i) {
     final k = i.distanceKm;
-    if (k == null) return null;
+    if (k == null || k < 0.2) return null;
     final s = k < 1 ? '${(k * 1000).round()} m' : '${k.toStringAsFixed(1)} km';
     return i.townOnly ? '~$s' : s;
+  }
+
+  /// For the details screen: the distance, or "Very close".
+  static String distanceLine(NearbuzzItem i) =>
+      km(i) ?? (i.distanceKm == null ? '—' : (i.townOnly && i.town != null ? 'In ${i.town}' : 'Very close'));
+
+  /// The name an offer is shown by: the place ("Chophouse"), else its title.
+  static String offerName(NearbuzzItem i) {
+    final v = i.venue?.trim();
+    if (v == null || v.isEmpty || v.toLowerCase().startsWith('various')) return i.title;
+    return v;
+  }
+
+  /// Whether the listing is on, or valid, on [day] (for the day chips).
+  static bool isOn(NearbuzzItem i, DateTime day) {
+    final d = _d(day);
+    if (i.days.isNotEmpty) return i.days.any((x) => _d(x) == d);
+    final start = i.startDate == null ? null : _d(i.startDate!);
+    final end = i.endDate == null ? start : _d(i.endDate!);
+    if (start != null && d.isBefore(start)) return false;
+    if (end != null && d.isAfter(end)) return false;
+    return start != null || end != null;
   }
 
   /// The coupon's big words: ("25%", "OFF"), ("1+1", "DEAL"), ("FREE", "TREAT").

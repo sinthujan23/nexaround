@@ -272,3 +272,91 @@ def test_switch_is_off_or_everyone_and_testers_always_see_it(monkeypatch):
         monkeypatch.setattr(config, "load", asyncio.run(cfg(mode)))
         assert asyncio.run(config.enabled_for(uid)) is want
     assert config.MODES == ("off", "on")
+
+
+
+def test_page_picture_only_for_a_page_with_one_listing():
+    og = "https://site.example/og.jpg"
+    many = [{"image_url": og}, {"image_url": og}, {"image_url": "https://site.example/own.jpg"}]
+    out = runner.page_image_only_if_alone(many, og)
+    assert [r["image_url"] for r in out] == [None, None, "https://site.example/own.jpg"]
+    one = [{"image_url": og}]
+    assert runner.page_image_only_if_alone(one, og)[0]["image_url"] == og
+
+
+# ── Real photos and own links (media) ──────────────────────────────────────
+
+from app.services.nearbuzz import media  # noqa: E402
+
+LIST_HTML = """<html><head><meta property="og:image" content="https://site.example/page.jpg"></head><body>
+<article><a href="/events/1409-fashion-week"><img src="data:image/svg+xml,x" data-lazy-src="/up/fashion.jpg"
+  alt="FASHION WEEK SRI LANKA 2026"></a><h3>FASHION WEEK SRI LANKA 2026</h3>
+  <a href="/events/1409-fashion-week">View event</a></article>
+<article><img srcset="/up/six-300.jpg 300w, /up/six-1024.jpg 1024w" alt="Six the musical">
+  <a href="https://tickets.example/six">SIX the Musical tickets</a></article>
+<img src="/img/logo.png" alt="Site logo"></body></html>"""
+
+
+def test_scores_match_names_not_strangers():
+    assert media.score("SIX the Musical", "Six the musical") == 1.0
+    assert media.score("Musaeus College Auditorium", "Peter De Abrew Memorial Auditorium - Musaeus College") == 1.0
+    assert media.score("Sugathadasa Outdoor Stadium", "Sugathadasa Stadium") >= 0.6
+    assert media.score("Golden Dragon", "Dragon Boat Festival Hong Kong") < 0.6
+    assert media.score("Christmas by the Harbour", "Christmas") == 0.0
+
+
+def test_each_listing_gets_its_own_picture_and_link_from_the_page():
+    soup = BeautifulSoup(LIST_HTML, "html.parser")
+    base = "https://site.example/whats-on"
+    imgs, links = media.page_images(soup, base), media.page_links(soup, base)
+    assert all("logo" not in u for _, u in imgs)
+    rows = [{"title": "FASHION WEEK SRI LANKA 2026", "image_url": None, "booking_url": None},
+            {"title": "SIX the Musical", "image_url": None, "booking_url": base},
+            {"title": "Something not on the page", "image_url": None, "booking_url": None}]
+    media.attach(rows, imgs, links, base, "https://site.example/page.jpg")
+    assert rows[0]["image_url"] == "https://site.example/up/fashion.jpg"      # lazy data-lazy-src, not the svg
+    assert rows[0]["booking_url"] == "https://site.example/events/1409-fashion-week"
+    assert rows[1]["image_url"] == "https://site.example/up/six-1024.jpg"     # largest in srcset
+    assert rows[1]["booking_url"] == "https://tickets.example/six"
+    assert rows[2]["image_url"] is None and rows[2]["booking_url"] is None
+
+
+def test_site_default_picture_on_own_pages_is_dropped(monkeypatch):
+    store = {}
+
+    class R:
+        async def get(self, k): return store.get(k)
+        async def set(self, k, v, ex=None): store[k] = v
+
+    async def fake_fetch(client, url):
+        return "ok", '<meta property="og:image" content="https://site.example/default-card.jpg">'
+    monkeypatch.setattr(media.config, "redis", lambda: R())
+    monkeypatch.setattr(media.web, "fetch", fake_fetch)
+    rows = [{"title": "A", "image_url": None, "booking_url": "https://site.example/a"},
+            {"title": "B", "image_url": None, "booking_url": "https://site.example/b"}]
+    asyncio.run(media.own_page_images(None, rows, "https://site.example/list", None))
+    assert [r["image_url"] for r in rows] == [None, None]
+
+
+def test_photon_takes_only_a_named_place_near_the_town(monkeypatch):
+    feats = {"features": [
+        {"properties": {"name": "Waters Edge", "osm_key": "place"}, "geometry": {"coordinates": [-91.1, 30.56]}},
+        {"properties": {"name": "Chookhouse Trail", "osm_key": "highway"}, "geometry": {"coordinates": [151.2, -33.87]}},
+        {"properties": {"name": "Theatre Royal Sydney", "osm_key": "amenity"}, "geometry": {"coordinates": [151.2089, -33.8687]}},
+    ]}
+
+    class Resp:
+        status_code = 200
+        def json(self): return feats
+
+    class Client:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, *a, **k): return Resp()
+
+    monkeypatch.setattr(locate.httpx, "AsyncClient", Client)
+    pt = asyncio.run(locate._photon("Theatre Royal Sydney", "Sydney", (-33.8688, 151.2093)))
+    assert pt == (-33.8687, 151.2089)
+    feats["features"] = feats["features"][:2]
+    assert asyncio.run(locate._photon("Waters Edge", "Battaramulla", (6.90, 79.92))) is None

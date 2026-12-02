@@ -21,7 +21,7 @@ from sqlalchemy import or_, select
 
 from app.core.database import async_session
 from app.models.nearbuzz import NearbuzzSource
-from app.services.nearbuzz import areas, config, extract, locate, store, web
+from app.services.nearbuzz import areas, config, extract, locate, media, store, web
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +175,9 @@ async def crawl_one(c, source_id: int, cfg: dict) -> str:
         image = web.og_image(soup)
         events = extract.markup_events(soup, src.url)
         links = web.follow_links(soup, src.url, cfg["blocked"]) if src.found_by in ("tavily", "admin") else []
+        # Before page_text, which strips parts of the page.
+        pictures = media.page_images(soup, src.url)
+        item_links = media.page_links(soup, src.url)
         text = web.page_text(soup)
         h = web.text_hash(text)
         if h == src.content_hash:
@@ -231,6 +234,9 @@ async def crawl_one(c, source_id: int, cfg: dict) -> str:
             row["image_url"] = row.get("image_url") or image
             keep.append(row)
 
+        keep = page_image_only_if_alone(keep, image)
+        media.attach(keep, pictures, item_links, src.url, image)
+        await media.own_page_images(c, keep, src.url, image)
         src.listings_count = await store.save(db, src, keep)
         src.content_hash, src.last_changed_at = h, datetime.now(timezone.utc)
         for url in links:
@@ -238,6 +244,19 @@ async def crawl_one(c, source_id: int, cfg: dict) -> str:
         await db.commit()
         logger.info("nearbuzz: %s → %d kept, dropped %s, %d links", src.url[:90], len(keep), drops, len(links))
         return "read"
+
+
+def page_image_only_if_alone(rows: list[dict], image: str | None) -> list[dict]:
+    """The page's own picture (og:image) belongs to the page, not to each
+    thing it lists: a "what's on in Sydney" page gave every event the same
+    Christmas-tree photo (client screenshot, 2026-12-02). It is kept only
+    when the page yielded one listing; others keep their own picture (from
+    the page's event markup) or none, and the app shows its placeholder."""
+    if image and len(rows) > 1:
+        for r in rows:
+            if r.get("image_url") == image:
+                r["image_url"] = None
+    return rows
 
 
 # ── 3. The morning push ────────────────────────────────────────────────────

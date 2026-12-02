@@ -1,10 +1,15 @@
+import 'dart:ui' show PathMetric;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:nexaround_app/features/nearbuzz/data/nearbuzz_service.dart';
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_format.dart';
 
-/// NearBuzz look, "Magazine" (idea B, picked 2026-12-02): big photo cards
-/// for events with a calendar badge, coupon cards for food offers.
+/// NearBuzz look. "Magazine" (idea B, 2026-12-02), then "less text"
+/// (2026-12-02): events as photo cards that say only the date and title —
+/// the next one big, two smaller after (idea 3); food offers as photo tiles
+/// with a deal sticker when there are 3 or more (idea 2), else as small
+/// dashed coupons (idea 3). Everything else is on the details screen.
 class NB {
   NB._();
   static const teal = Color(0xFF007A7C);
@@ -13,8 +18,11 @@ class NB {
   static const muted = Color(0xFF64748B);
   static const line = Color(0xFFEEF1F3);
   static const amber = Color(0xFFB45309);
+  static const amberDark = Color(0xFF92400E);
   static const amberTint = Color(0xFFFFF1DB);
+  static const amberSoft = Color(0xFFFFF6E6);
   static const amberLine = Color(0xFFF5C985);
+  static const sticker = Color(0xFFF59E0B);
   static const badgeRed = Color(0xFFE11D48);
 }
 
@@ -28,11 +36,13 @@ class NearbuzzPhoto extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fallback = DecoratedBox(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF0E8C8E), Color(0xFF0B3B3C)],
+          colors: item.isEvent
+              ? const [Color(0xFF0E8C8E), Color(0xFF0B3B3C)]
+              : const [Color(0xFFF4B04B), Color(0xFFB45309)],
         ),
       ),
       child: Center(
@@ -53,27 +63,28 @@ class NearbuzzPhoto extends StatelessWidget {
 
 /// "FRI / 4" in a small white calendar tile.
 class NearbuzzDateBadge extends StatelessWidget {
-  const NearbuzzDateBadge({super.key, required this.date});
+  const NearbuzzDateBadge({super.key, required this.date, this.small = false});
 
   final DateTime? date;
+  final bool small;
 
   @override
   Widget build(BuildContext context) {
     final d = date ?? DateTime.now();
     return Container(
-      padding: const EdgeInsets.fromLTRB(9, 5, 9, 6),
-      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(13)),
+      padding: EdgeInsets.fromLTRB(small ? 7 : 9, small ? 4 : 5, small ? 7 : 9, small ? 5 : 6),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(small ? 11 : 13)),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Text(NearbuzzFormat.weekdayShort(d).toUpperCase(),
-            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: NB.badgeRed, height: 1.1)),
+            style: TextStyle(fontSize: small ? 9 : 10, fontWeight: FontWeight.w800, color: NB.badgeRed, height: 1.1)),
         Text('${d.day}',
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: NB.ink, height: 1.05)),
+            style: TextStyle(fontSize: small ? 15 : 18, fontWeight: FontWeight.w800, color: NB.ink, height: 1.05)),
       ]),
     );
   }
 }
 
-/// A small pill on a photo ("1.7 km").
+/// A small pill on a photo ("1.2 km").
 class NearbuzzGlassPill extends StatelessWidget {
   const NearbuzzGlassPill({super.key, required this.text});
 
@@ -87,62 +98,57 @@ class NearbuzzGlassPill extends StatelessWidget {
       );
 }
 
-/// An event as a big photo card: date badge, distance, title and venue on
-/// a dark fade at the bottom.
+/// An event as a photo card that says only its date (badge) and title.
+/// [big]: the first one on the page, with its distance too.
 class NearbuzzEventCard extends StatelessWidget {
-  const NearbuzzEventCard({super.key, required this.item, this.onTap, this.width = 232, this.height = 268});
+  const NearbuzzEventCard({super.key, required this.item, this.onTap, this.height = 300, this.big = true});
 
   final NearbuzzItem item;
   final VoidCallback? onTap;
-  final double? width;
   final double height;
+  final bool big;
 
   @override
   Widget build(BuildContext context) {
     final i = item;
-    final km = NearbuzzFormat.km(i);
-    final sub = [i.venue ?? i.town, i.times].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
+    // Its distance; or, when only its town is known and that's close by,
+    // the town ("Sydney") rather than a made-up "0 m".
+    final km = big ? (NearbuzzFormat.km(i) ?? (i.townOnly ? i.town : null)) : null;
     return SizedBox(
-      width: width,
       height: height,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(big ? 24 : 20),
         child: Material(
           color: Colors.black,
           child: InkWell(
             onTap: onTap,
             child: Stack(fit: StackFit.expand, children: [
-              NearbuzzPhoto(item: i),
+              NearbuzzPhoto(item: i, iconSize: big ? 48 : 32),
               const DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    stops: [0.35, 1],
-                    colors: [Colors.transparent, Color(0xC7000000)],
+                    stops: [0.45, 1],
+                    colors: [Colors.transparent, Color(0xC0000000)],
                   ),
                 ),
               ),
-              Positioned(top: 12, left: 12, child: NearbuzzDateBadge(date: i.nextDate ?? i.startDate)),
+              Positioned(
+                top: big ? 12 : 10,
+                left: big ? 12 : 10,
+                child: NearbuzzDateBadge(date: i.nextDate ?? i.startDate, small: !big),
+              ),
               if (km != null) Positioned(top: 14, right: 12, child: NearbuzzGlassPill(text: km)),
               Positioned(
-                left: 14,
-                right: 14,
-                bottom: 14,
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(i.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800, height: 1.2)),
-                  if (sub.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 3),
-                      child: Text(sub,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 12)),
-                    ),
-                ]),
+                left: big ? 16 : 12,
+                right: big ? 16 : 12,
+                bottom: big ? 16 : 12,
+                child: Text(i.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: Colors.white, fontSize: big ? 21 : 15, fontWeight: FontWeight.w800, height: 1.15)),
               ),
             ]),
           ),
@@ -152,10 +158,70 @@ class NearbuzzEventCard extends StatelessWidget {
   }
 }
 
-/// A food offer as a coupon: the deal big on the left ("25% / OFF"), a
-/// dashed tear line, then the place, the offer and until when / how far.
-class NearbuzzCouponCard extends StatelessWidget {
-  const NearbuzzCouponCard({super.key, required this.item, this.onTap});
+/// A food offer as a photo tile with a deal sticker (idea 2), for a row of
+/// 3 or more: the place's name and until when under it, nothing else.
+class NearbuzzOfferTile extends StatelessWidget {
+  const NearbuzzOfferTile({super.key, required this.item, this.onTap, this.size = 150});
+
+  final NearbuzzItem item;
+  final VoidCallback? onTap;
+  final double? size;
+
+  @override
+  Widget build(BuildContext context) {
+    final i = item;
+    final (big, small) = NearbuzzFormat.couponWords(i);
+    final until = NearbuzzFormat.when(i);
+    return SizedBox(
+      width: size,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          AspectRatio(
+            aspectRatio: 1,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(20),
+              child: Stack(fit: StackFit.expand, children: [
+                NearbuzzPhoto(item: i, iconSize: 36),
+                Positioned(
+                  top: 10,
+                  left: 10,
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(9, 6, 9, 5),
+                    decoration: BoxDecoration(
+                      color: NB.sticker,
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 10, offset: Offset(0, 4))],
+                    ),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Text(big,
+                          style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800, height: 1)),
+                      if (small.isNotEmpty)
+                        Text(small,
+                            style: const TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w800)),
+                    ]),
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          const SizedBox(height: 7),
+          Text(NearbuzzFormat.offerName(i),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: NB.ink)),
+          if (until.isNotEmpty)
+            Text(until, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: NB.muted)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// A food offer as a small dashed coupon (idea 3), when there are only 1–2:
+/// the deal big, the place's name, until when.
+class NearbuzzOfferMini extends StatelessWidget {
+  const NearbuzzOfferMini({super.key, required this.item, this.onTap});
 
   final NearbuzzItem item;
   final VoidCallback? onTap;
@@ -164,99 +230,54 @@ class NearbuzzCouponCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final i = item;
     final (big, small) = NearbuzzFormat.couponWords(i);
-    final place = i.venue ?? i.town;
-    final heading = place ?? i.title;
-    final line = place != null ? i.title : (NearbuzzFormat.price(i) ?? i.description ?? '');
-    final km = NearbuzzFormat.km(i);
     final until = NearbuzzFormat.when(i);
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: const [BoxShadow(color: Color(0x140F172A), blurRadius: 12, offset: Offset(0, 3))],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: IntrinsicHeight(
-            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Container(
-                width: 86,
-                color: NB.amberTint,
-                padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(big,
-                        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: NB.amber, height: 1)),
-                  ),
-                  if (small.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(small,
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: NB.amber)),
-                    ),
-                ]),
-              ),
-              const _DashedLine(),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(heading,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: NB.ink)),
-                    if (line.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(line,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12, color: NB.muted, height: 1.3)),
-                      ),
-                    const SizedBox(height: 5),
-                    Wrap(spacing: 10, runSpacing: 2, children: [
-                      if (until.isNotEmpty) _meta(Icons.schedule_rounded, until),
-                      if (km != null) _meta(Icons.place_outlined, i.chainOffer ? 'Nearest $km' : km),
-                    ]),
-                  ]),
-                ),
-              ),
-            ]),
-          ),
+    return GestureDetector(
+      onTap: onTap,
+      child: CustomPaint(
+        painter: const _DashedBorder(),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          decoration: BoxDecoration(color: NB.amberSoft, borderRadius: BorderRadius.circular(18)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text.rich(
+              TextSpan(children: [
+                TextSpan(text: big, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: NB.amber)),
+                if (small.isNotEmpty)
+                  TextSpan(text: ' $small', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: NB.amber)),
+              ]),
+              maxLines: 1,
+            ),
+            const SizedBox(height: 6),
+            Text(NearbuzzFormat.offerName(i),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: NB.ink)),
+            if (until.isNotEmpty)
+              Text(until,
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: NB.amberDark)),
+          ]),
         ),
       ),
     );
   }
-
-  static Widget _meta(IconData icon, String text) => Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(icon, size: 12.5, color: NB.ink),
-        const SizedBox(width: 3),
-        Text(text, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: NB.ink)),
-      ]);
 }
 
-class _DashedLine extends StatelessWidget {
-  const _DashedLine();
-
-  @override
-  Widget build(BuildContext context) => const SizedBox(width: 2, child: CustomPaint(painter: _DashPainter()));
-}
-
-class _DashPainter extends CustomPainter {
-  const _DashPainter();
+class _DashedBorder extends CustomPainter {
+  const _DashedBorder();
 
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
       ..color = NB.amberLine
-      ..strokeWidth = size.width;
-    for (double y = 2; y < size.height - 2; y += 7) {
-      canvas.drawLine(Offset(size.width / 2, y), Offset(size.width / 2, y + 4), paint);
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    final path = Path()
+      ..addRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(18)));
+    for (final PathMetric m in path.computeMetrics()) {
+      for (double d = 0; d < m.length; d += 9) {
+        canvas.drawPath(m.extractPath(d, d + 5), paint);
+      }
     }
   }
 
@@ -264,26 +285,37 @@ class _DashPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/// "Events & Festivals ............ See all 14"
+/// "Events  [14]  ............  See all ›"
 class NearbuzzSectionTitle extends StatelessWidget {
-  const NearbuzzSectionTitle({super.key, required this.title, this.count, this.onSeeAll});
+  const NearbuzzSectionTitle({super.key, required this.title, required this.count, this.onSeeAll});
 
   final String title;
-  final int? count;
+  final int count;
   final VoidCallback? onSeeAll;
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Expanded(
-            child: Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: NB.ink)),
+        padding: const EdgeInsets.fromLTRB(20, 18, 14, 10),
+        child: Row(children: [
+          Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: NB.ink)),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+            decoration: BoxDecoration(color: NB.tealTint, borderRadius: BorderRadius.circular(10)),
+            child: Text('$count', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: NB.teal)),
           ),
-          if (onSeeAll != null && (count ?? 0) > 0)
-            GestureDetector(
+          const Spacer(),
+          if (onSeeAll != null)
+            InkWell(
+              borderRadius: BorderRadius.circular(12),
               onTap: onSeeAll,
-              child: Text('See all $count',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: NB.teal)),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Text('See all', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: NB.teal)),
+                  Icon(Icons.chevron_right_rounded, size: 18, color: NB.teal),
+                ]),
+              ),
             ),
         ]),
       );

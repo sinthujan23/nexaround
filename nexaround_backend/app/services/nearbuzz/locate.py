@@ -10,10 +10,12 @@ Trincomalee). Towns, though, it finds well. So:
   3. otherwise the town centre stands in, and the item says "in <town>".
 Both lookups are cached, so a venue or town costs a credit once a month.
 """
+import asyncio
 import hashlib
 import json
 import logging
 import math
+import time
 
 import httpx
 from sqlalchemy import text
@@ -22,6 +24,12 @@ from app.services import telemetry
 from app.services.nearbuzz import config
 
 logger = logging.getLogger(__name__)
+
+PHOTON = "https://photon.komoot.io/api/"
+# OpenStreetMap kinds a venue can be (not roads, areas or towns).
+_PHOTON_KINDS = {"amenity", "leisure", "tourism", "building", "shop", "historic", "club", "craft", "office", "sport"}
+_photon_lock = asyncio.Lock()
+_photon_last = 0.0
 
 TOWN_TTL = 90 * 86400
 VENUE_TTL = 30 * 86400
@@ -96,13 +104,51 @@ async def town_point(town: str, country: str, near: tuple[float, float], api_key
     return point
 
 
+async def _photon(venue: str, town: str, town_pt: tuple[float, float]):
+    """The venue on OpenStreetMap through Photon (free, no key; one request a
+    second). Taken only when it is a real place (not a road or a town),
+    within 15 km of the town, and its name carries the venue's words —
+    Photon alone found "Waters Edge" in Louisiana for one in Colombo."""
+    global _photon_last
+    from app.services.nearbuzz.media import score
+    tlat, tlng = town_pt
+    try:
+        async with _photon_lock:
+            wait = 1.0 - (time.time() - _photon_last)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            _photon_last = time.time()
+            async with telemetry.track("photon", "nearbuzz_venue") as t:
+                async with httpx.AsyncClient(timeout=15, headers={"User-Agent": "NexAroundBot/1.0 (+https://nexaround.com)"}) as c:
+                    r = await c.get(PHOTON, params={
+                        "q": f"{venue}, {town}", "lat": tlat, "lon": tlng, "limit": 5,
+                        "bbox": f"{tlng - 0.2},{tlat - 0.2},{tlng + 0.2},{tlat + 0.2}",
+                    })
+                t.upstream(r)
+        if r.status_code != 200:
+            return None
+        for f in r.json().get("features") or []:
+            p = f.get("properties") or {}
+            lng, lat = (f.get("geometry") or {}).get("coordinates") or (None, None)
+            if lat is None or p.get("osm_key") not in _PHOTON_KINDS:
+                continue
+            if km(tlat, tlng, lat, lng) > VENUE_WITHIN_M / 1000:
+                continue
+            name = p.get("name") or ""
+            if max(score(venue, name), score(name, venue)) >= 0.6:
+                return (lat, lng)
+    except Exception as e:
+        logger.debug("nearbuzz: photon failed for %s: %s", venue, e)
+    return None
+
+
 async def venue_point(db, venue: str, town: str, country: str, town_pt: tuple[float, float], api_key: str):
     """(lat, lng) of the venue inside its town, or None."""
     venue = (venue or "").strip()
     if len(venue) < 3:
         return None
     tlat, tlng = town_pt
-    key = "nearbuzz:venue:" + hashlib.sha1(f"{venue}|{town}|{country}".lower().encode()).hexdigest()
+    key = "nearbuzz:venue:v2:" + hashlib.sha1(f"{venue}|{town}|{country}".lower().encode()).hexdigest()
     r = config.redis()
     try:
         hit = await r.get(key)
@@ -121,6 +167,8 @@ async def venue_point(db, venue: str, town: str, country: str, town_pt: tuple[fl
             point = (row[0], row[1])
     except Exception as e:
         logger.debug("nearbuzz: open_places venue lookup failed: %s", e)
+    if point is None:
+        point = await _photon(venue, town, town_pt)
     if point is None:
         p = await _geoapify({"text": f"{venue}, {town}, {country}",
                              "filter": f"circle:{tlng},{tlat},{VENUE_WITHIN_M}",
