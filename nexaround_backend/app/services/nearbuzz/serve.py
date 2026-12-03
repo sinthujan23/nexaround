@@ -1,5 +1,7 @@
-"""What one explorer sees: listings within 20 km, happening or valid today and
-the next four days, near duplicates merged, nearest first."""
+"""What one explorer sees: events within 30 km and food offers within 20 km,
+happening or valid today and the next four days, near duplicates merged,
+nearest first. (Events went to 30 km on 2026-12-03: big events in the
+nearest city, 21-28 km away, were hidden from explorers on its outskirts.)"""
 import difflib
 import urllib.parse
 from datetime import date, timedelta
@@ -16,7 +18,11 @@ _COLS = """id, kind, title, description, category, venue, address, town, latitud
   original_price, discounted_price, discount_percent, coupon_code, conditions, booking_url,
   source_url, image_url, verified_by, checked_at"""
 
-_IN_WINDOW = "coalesce(end_date, start_date) >= :today AND (start_date IS NULL OR start_date <= :last)"
+# On today or within the next days; or an ongoing offer (no dates at all)
+# whose page still showed it in the last 2 days.
+_IN_WINDOW = ("((coalesce(end_date, start_date) >= :today AND (start_date IS NULL OR start_date <= :last)) "
+              "OR (kind = 'offer' AND start_date IS NULL AND end_date IS NULL "
+              "AND checked_at > now() - interval '2 days'))")
 
 
 async def nearby(db, lat: float, lng: float, today: date, country: str | None = None) -> dict:
@@ -26,8 +32,9 @@ async def nearby(db, lat: float, lng: float, today: date, country: str | None = 
     rows = [dict(r._mapping) for r in (await db.execute(text(
         f"SELECT {_COLS}, ST_Distance(location::geography, {here}) AS dist_m "
         f"FROM nearbuzz_listings WHERE NOT hidden AND location IS NOT NULL "
-        f"AND ST_DWithin(location::geography, {here}, :m) AND {_IN_WINDOW}"
-    ), {"lat": lat, "lng": lng, "m": m, "today": today, "last": last})).all()]
+        f"AND ST_DWithin(location::geography, {here}, :me) AND {_IN_WINDOW}"
+    ), {"lat": lat, "lng": lng, "me": config.EVENT_RADIUS_KM * 1000, "today": today, "last": last})).all()]
+    rows = [r for r in rows if r["kind"] == "event" or r["dist_m"] <= m]
 
     # "All outlets" offers: shown with the nearest outlet of that brand.
     if country:
@@ -74,7 +81,11 @@ def _merge(rows: list[dict]) -> list[dict]:
         for k in kept:
             if k["kind"] != r["kind"]:
                 continue
-            if _overlap(r, k) and difflib.SequenceMatcher(None, t, norm(k["title"])).ratio() >= 0.8:
+            kt = norm(k["title"])
+            # "Manorama Hortus" and "Manorama Hortus | Art & Literature
+            # Festival" from two sites (2026-12-03): one name inside the other.
+            inside = min(len(t), len(kt)) >= 10 and (t in kt or kt in t)
+            if _overlap(r, k) and (inside or difflib.SequenceMatcher(None, t, kt).ratio() >= 0.8):
                 dup = True
                 break
         if not dup:

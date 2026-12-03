@@ -15,7 +15,7 @@ Future<void> openNearbuzzPage(BuildContext context) => Navigator.of(context).pus
 /// more, else as 1–2 small coupons. Cards say only the date/deal and the
 /// name — the rest, and the "read from public web pages" note, are on the
 /// details screen. Still the client's two sections: events and food offers
-/// within 20 km for the next five days.
+/// near the explorer (events 30 km, offers 20 km) for the next five days.
 class NearbuzzPage extends StatefulWidget {
   const NearbuzzPage({super.key});
 

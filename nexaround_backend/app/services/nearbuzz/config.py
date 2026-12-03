@@ -22,12 +22,15 @@ DEFAULT_DAILY_PAGES = 400                 # ≈ $0.33/day at most on Flash-Lite
 DEFAULT_TAVILY_MONTHLY = 950              # the free plan has 1,000
 GEO_DAILY = 400                           # NearBuzz's share of Geoapify's free 3,000/day
 
-RADIUS_KM = 20
+RADIUS_KM = 20                            # food offers
+EVENT_RADIUS_KM = 30                      # events: big ones in the nearest city count too (2026-12-03)
 DAYS = 5                                  # today + 4
 ACTIVE_AREA_DAYS = 14                     # areas re-read while explorers were there this recently
 PUSH_USER_DAYS = 7                        # last-known place used for the morning push
-REDISCOVER_DAYS = 7                       # new Tavily search per active area
+REDISCOVER_DAYS = 2                       # new Tavily search per active area (was 7; short festivals slipped by)
 REREAD_HOURS = 20                         # pages re-read about once a day
+FIRST_READ_MAX_S = 20 * 60                # a new area counts as "preparing" this long at most while its pages are read
+GEMINI_RETRY_MIN = 60                     # a page Gemini could not read is tried again this soon
 
 # Never read: social sites (their terms forbid it and they need a login) and
 # sellers of tours/rooms, which are not events or food offers.

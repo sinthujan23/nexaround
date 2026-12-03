@@ -7,8 +7,9 @@ import 'package:nexaround_app/core/constants/api_constants.dart';
 import 'package:nexaround_app/core/constants/place_bands.dart';
 import 'package:nexaround_app/core/utils/place_sections.dart';
 import 'package:nexaround_app/features/feedback/presentation/widgets/tell_us_button.dart';
+import 'package:nexaround_app/features/nearbuzz/data/nearbuzz_service.dart';
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_home_card.dart';
-import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_neon_button.dart';
+import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_header_button.dart';
 import 'package:nexaround_app/core/network/api_client.dart';
 import 'package:nexaround_app/core/widgets/glass_card.dart';
 import 'package:nexaround_app/features/attractions/presentation/pages/attraction_detail_page.dart';
@@ -1018,14 +1019,14 @@ class _LivingMapPageState extends State<LivingMapPage>
                         color: AppColors.background.withOpacity(0.95),
                       ),
                       // EXPLORING (tap: change location), then the NearBuzz
-                      // neon sign. On narrow phones the town name is cut first.
+                      // button. On narrow phones the town name is cut first.
                       title: Padding(
                         padding: const EdgeInsets.only(left: 16),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Flexible(child: _buildExploringCard()),
-                            const NearbuzzNeonButton(),
+                            const NearbuzzHeaderButton(),
                           ],
                         ),
                       ),
@@ -1682,6 +1683,8 @@ class _LivingMapPageState extends State<LivingMapPage>
           _aiExperiences = [];
           _miniTourPlaces = null;
         });
+        // NearBuzz's button and page follow the picked place.
+        unawaited(NearbuzzService.load(force: true));
 
         // Clear cache so it forces a fresh fetch
         await CacheService.clearHybridPlacesCache();
@@ -1715,6 +1718,8 @@ class _LivingMapPageState extends State<LivingMapPage>
           CacheService.overriddenLatitude = null;
           CacheService.overriddenLongitude = null;
         });
+        // NearBuzz goes back to where the phone is.
+        unawaited(NearbuzzService.load(force: true));
 
         // Force an immediate GPS update instead of waiting for the stream
         try {

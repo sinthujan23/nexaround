@@ -171,7 +171,7 @@ class NearbuzzResult {
   }
 }
 
-/// NearBuzz: events and food offers within 20 km for the next five days.
+/// NearBuzz: events within 30 km and food offers within 20 km, for the next five days.
 ///
 /// The answer is saved on the phone and asked again at most every
 /// [refreshEvery], or when the explorer has moved more than [movedM]. The
@@ -234,7 +234,8 @@ class NearbuzzService {
 
   static Future<NearbuzzResult?> _load({bool force = false}) async {
     final prefs = await SharedPreferences.getInstance();
-    final here = await _where();
+    final picked = _picked();
+    final here = picked ?? await _where();
     Map<String, dynamic>? entry;
     try {
       final raw = prefs.getString(cacheKey);
@@ -252,9 +253,19 @@ class NearbuzzService {
         'lat': here.$1,
         'lng': here.$2,
         'tz_offset': DateTime.now().timeZoneOffset.inMinutes,
+        // A place picked in EXPLORING, not where the phone is: the server
+        // keeps the phone's own spot for the morning push.
+        if (picked != null) 'picked': true,
       });
       final data = res.data;
       if (data is! Map<String, dynamic>) return null;
+      // The place changed while this was asked: the newer answer follows.
+      if (_picked() != picked) return NearbuzzResult.fromJson(data);
+      if (picked != null) {
+        // The name EXPLORING shows ("Fort Kochi"), not the area's own name.
+        final name = CacheService.getLastFetchLocationName();
+        if (name != null && name.isNotEmpty) data['place'] = name;
+      }
       await prefs.setString(cacheKey, jsonEncode({
         'saved_at': DateTime.now().millisecondsSinceEpoch,
         'lat': here.$1,
@@ -280,6 +291,15 @@ class NearbuzzService {
     return geo.Geolocator.distanceBetween(lat, lng, here.$1, here.$2) <= movedM;
   }
 
+  /// The place picked in Home's EXPLORING badge, if one is picked; NearBuzz
+  /// then shows that place's events and offers (user, 2026-12-03).
+  static (double, double)? _picked() {
+    final lat = CacheService.overriddenLatitude;
+    final lng = CacheService.overriddenLongitude;
+    return (lat != null && lng != null) ? (lat, lng) : null;
+  }
+
+  /// Where the phone is.
   static Future<(double, double)?> _where() async {
     final p = await PermissionService.getSafePosition();
     if (p != null) return (p.latitude, p.longitude);

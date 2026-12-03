@@ -40,7 +40,8 @@ _FOOD = re.compile(
     r"cocktail|happy hour|beer|wine|kitchen|grill|bbq|barbecue|\beat|sushi|noodle|chicken|"
     r"dessert|ice cream|a la carte|bistro|steak|seafood|lamprais|kottu|\\brice\\b|curry|shawarma|"
     r"taco|bakery|donut|doughnut|juice|smoothie|patisserie|roast|tapas|ramen|dim sum|kfc|"
-    r"mcdonald|domino|subway|starbucks|pizza hut|breadtalk|chef|cuisine|culinary)", re.I)
+    r"mcdonald|domino|subway|starbucks|pizza hut|breadtalk|chef|cuisine|culinary|brew|eatery|dhaba|"
+    r"canteen|diner\b|food court|tiffin|shake)", re.I)
 
 
 def not_wanted(kind: str, title: str, description: str | None = None,
@@ -69,7 +70,15 @@ SYSTEM = (
     "Never guess or add anything that is not on the page: no invented dates, prices, codes, "
     "venues or towns. For every item copy `evidence`: 8 to 30 words copied exactly, character "
     "for character, from the page, that state its date or validity. If the page gives no date or "
-    "validity for an item, leave the item out. Dates as YYYY-MM-DD; when the page gives a day and "
+    "validity for an item, leave the item out, with one exception: a restaurant's offer that the "
+    "page shows as available now with no end date (for example its current \"Flat 25% off, valid "
+    "all day\") is listed with ongoing true and no dates, and its evidence is the offer's own words. "
+    "On a page that lists many restaurants with their current offers (a dine-out list), list each "
+    "restaurant's main food offer as its own item: title \"<offer in a few words> at <restaurant name>\" "
+    "(for example \"Flat 25% off at Ila Restaurant\", without \"+ 3 more\"), venue = "
+    "the restaurant's name, town = the area or town shown with it, discount_percent from the offer, "
+    "ongoing true. Skip bank-card, wallet and coupon-app extras. "
+    "Events always need dates. Dates as YYYY-MM-DD; when the page gives a day and "
     "month without a year, use the next such date on or after today. `town`: the town or city "
     "where the venue is, as the page says or as the venue name makes certain; otherwise "
     "\"unknown\". For an offer valid at all outlets of a chain, set all_outlets true and brand to "
@@ -100,10 +109,11 @@ SCHEMA = {
             "coupon_code": {"type": "STRING"},
             "conditions": {"type": "STRING"},
             "all_outlets": {"type": "BOOLEAN"},
+            "ongoing": {"type": "BOOLEAN"},
             "brand": {"type": "STRING"},
             "evidence": {"type": "STRING"},
         },
-        "required": ["kind", "title", "evidence"],
+        "required": ["kind", "title", "evidence", "town"],
     }}},
     "required": ["items"],
 }
@@ -200,7 +210,8 @@ async def read_page(text: str, place: str, country: str, today: date, api_key: s
     last = today + timedelta(days=config.DAYS - 1)
     prompt = (
         f"Today is {today:%A %d %B %Y}. This page was found for {place}, {country}. "
-        f"List every dated item on it (we filter dates later; {today:%d %b}–{last:%d %b %Y} matters most).\n\n"
+        f"List every dated item on it (we filter dates later; {today:%d %b}–{last:%d %b %Y} matters most), "
+        f"and restaurants' current food offers even when they show no end date (ongoing true for those).\n\n"
         f"PAGE TEXT:\n{text[:MAX_TEXT]}"
     )
     raw, _ = await odyssey_ai_service._call_gemini(
@@ -253,6 +264,13 @@ def check(item: dict, page_norm: str, today: date) -> str | None:
     if days:
         start, end = start or days[0], max(end or days[-1], days[-1])
     if not start and not end:
+        if item.get("kind") == "offer" and (item.get("ongoing") is True or current_page(page_norm, today)):
+            # A restaurant's standing offer ("Flat 25% off, valid all day" on
+            # district.in / Swiggy Dineout, 2026-12-03): shown only while the
+            # page, re-read every day, still shows it (serve: checked in the
+            # last 2 days). Never from a page that only names past years.
+            item["_start"], item["_end"], item["_dates"] = None, None, None
+            return None
         return "no_date"
     if (end or start) < today:
         return "past"
@@ -262,9 +280,19 @@ def check(item: dict, page_norm: str, today: date) -> str | None:
     return None
 
 
+def current_page(page_norm: str, today: date) -> bool:
+    """The page names no year, or this year or later: a live list, not an
+    old article (a 2022 news story about meal deals)."""
+    years = [int(y) for y in re.findall(r"\b(20\d\d)\b", page_norm)]
+    return not years or max(years) >= today.year
+
+
 def clean(item: dict) -> dict:
     """The stored fields, clipped to the column sizes."""
     pct = item.get("discount_percent")
+    if pct in (None, "") and item.get("kind") == "offer":
+        m = re.search(r"(\d{1,2})\s?%\s?off", item.get("title") or "", re.I)
+        pct = m.group(1) if m else None
     try:
         pct = int(pct) if pct not in (None, "") else None
         pct = pct if pct is not None and 0 < pct <= 100 else None

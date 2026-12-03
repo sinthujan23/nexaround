@@ -51,7 +51,7 @@ async def tavily_search(query: str, api_key: str, monthly_cap: int) -> list[dict
                 resp = await c.post(
                     "https://api.tavily.com/search",
                     headers={"Authorization": f"Bearer {api_key}"},
-                    json={"query": query, "search_depth": "basic", "max_results": 10},
+                    json={"query": query, "search_depth": "basic", "max_results": 20},
                 )
             t.upstream(resp)
         if resp.status_code != 200:
@@ -63,14 +63,38 @@ async def tavily_search(query: str, api_key: str, monthly_cap: int) -> list[dict
         return []
 
 
-def queries_for(place: str, country: str, today) -> dict[str, str]:
+def queries_for(place: str, country: str, today, towns: list[str] | tuple = (), city: str | None = None
+                ) -> list[tuple[str, str]]:
+    """Four searches per area (kind, query): festivals and big events and
+    concerts and shows in the area's city, what's on this weekend in the
+    nearest town and the city, and restaurant offers in the nearest towns
+    and the city. Before 2026-12-03 it was two broad searches named after
+    the explorer's own village, which found only national blogs."""
     last = today + timedelta(days=config.DAYS - 1)
     span = (f"{today:%d} to {last:%d %B %Y}" if today.month == last.month
             else f"{today:%d %B} to {last:%d %B %Y}")
-    return {
-        "event": f"events festivals concerts in {place} {country} {span}",
-        "offer": f"restaurant food offers deals discounts {place} {country} {today:%B %Y}",
-    }
+    sat = today + timedelta(days=(5 - today.weekday()) % 7)
+    sun = sat + timedelta(days=1)
+    weekend = f"{sat:%d}-{sun:%d %B %Y}" if sat.month == sun.month else f"{sat:%d %B}-{sun:%d %B %Y}"
+    towns = [t for t in towns if t]
+    big = city or (towns[0] if towns else place)
+    near = ", ".join(dict.fromkeys([towns[0] if towns else place, big]))
+    food = ", ".join(dict.fromkeys([*(towns or [place]), big]))
+    return [
+        ("event", f"festivals fairs exhibitions in {big} {country} {span}"),
+        ("event", f"concerts live music shows in {big} {country} {span}"),
+        ("event", f"events this weekend in {near} {country} {weekend}"),
+        ("offer", f"restaurant food offers % off buy 1 get 1 dine-out {food} {country} {today:%B %Y}"),
+    ]
+
+
+def mentions(text: str, names: list[str]) -> bool:
+    """The page names one of the area's places (whole word, any case)."""
+    for n in names:
+        n = (n or "").strip()
+        if len(n) >= 3 and re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text, re.I):
+            return True
+    return False
 
 
 def pick_urls(results: list[dict], blocked: set[str], limit: int = PAGES_PER_QUERY) -> list[str]:

@@ -30,13 +30,15 @@ async def nearbuzz(
     lat: float = Query(..., ge=-90, le=90),
     lng: float = Query(..., ge=-180, le=180),
     tz_offset: int = Query(0, ge=-720, le=840, description="Minutes east of UTC"),
+    picked: bool = Query(False, description="A place picked in the app's EXPLORING badge, not the phone's spot"),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Events and food offers within 20 km, today and the next four days.
+    """Events within 30 km and food offers within 20 km, today and the next four days.
 
     `preparing`: this area's pages are being found and read for the first
-    time (a few minutes); the app shows nothing and asks again later.
+    time (a few minutes); the app shows what there is and asks again soon.
+    `picked`: the place picked in EXPLORING; the push keeps the own spot.
     NearBuzz testers get the test area's answer wherever they are."""
     if not await config.enabled_for(user.id):
         return {"status": "off", "events": [], "offers": []}
@@ -46,19 +48,23 @@ async def nearbuzz(
         test = await testing.spot(db, await config.load())
         if test:
             lat, lng = test["lat"], test["lng"]
-    area = await areas.touch(user.id, lat, lng, tz_offset)
+    # A place picked in EXPLORING never replaces the explorer's own spot for
+    # the morning push (testers: the test spot still does, as before).
+    area = await areas.touch(user.id, lat, lng, tz_offset, picked=picked and not test)
     today = web.local_today(tz_offset)
     res = await serve.nearby(db, lat, lng, today, area.get("country"))
     if test:
         testing.fresh_ids(res)
     status = "ready"
-    if not res["events"] and not res["offers"] and not area.get("discovered_at"):
+    reading = time.time() - float(area.get("first_read_at") or 0) < config.FIRST_READ_MAX_S
+    if reading or (not res["events"] and not res["offers"] and not area.get("discovered_at")):
         status = "preparing"
     return {
         "status": status,
         "place": area.get("place"),
         "today": today.isoformat(),
         "radius_km": config.RADIUS_KM,
+        "event_radius_km": config.EVENT_RADIUS_KM,
         "days": config.DAYS,
         # Testers' app shows the Home pop-up every time they come in, so it
         # can be checked again and again (user, 2026-12-02).

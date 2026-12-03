@@ -57,6 +57,18 @@ def test_no_date_past_and_junk_are_dropped():
     assert extract.check(_item(title="Prueba 1"), PAGE_NORM, TODAY) == "junk"
 
 
+def test_ongoing_offer_kept_without_dates_but_never_an_event():
+    page = extract.norm("Ila Restaurant Beirut Cafe, Aluva. Offers FLAT 25% OFF No booking required Valid all day")
+    offer = {"kind": "offer", "title": "Flat 25% off at Ila Restaurant Beirut Cafe", "verified_by": "page",
+             "evidence": "FLAT 25% OFF No booking required Valid all day", "ongoing": True}
+    assert extract.check(offer, page, TODAY) is None
+    assert offer["_start"] is None and offer["_end"] is None
+    event = dict(offer, kind="event", title="Live music night at Ila")
+    assert extract.check(event, page, TODAY) == "no_date"
+    old = extract.norm("Meal deals are back, January 2022. FLAT 25% OFF No booking required Valid all day")
+    assert extract.check(dict(offer, ongoing=False), old, TODAY) == "no_date"
+
+
 def test_multi_day_event_keeps_every_day():
     it = _item(start_date="2026-12-03", all_dates=["2026-12-03", "2026-12-05", "2026-12-06"])
     assert extract.check(it, PAGE_NORM, TODAY) is None
@@ -111,8 +123,170 @@ def test_list_page_links_to_its_detail_pages_only():
 
 def test_queries_name_place_and_dates():
     q = web.queries_for("Colombo", "Sri Lanka", TODAY)
-    assert q["event"] == "events festivals concerts in Colombo Sri Lanka 01 to 05 December 2026"
-    assert "Colombo Sri Lanka December 2026" in q["offer"]
+    assert [k for k, _ in q] == ["event", "event", "event", "offer"]
+    assert q[0][1] == "festivals fairs exhibitions in Colombo Sri Lanka 01 to 05 December 2026"
+    assert "Colombo Sri Lanka December 2026" in q[3][1]
+
+
+def test_queries_use_the_towns_and_city_not_the_village():
+    # 2026-12-03: an area named after the village Puthiyedam found only
+    # national blogs; the client's ChatGPT search said "Aluva, Kochi".
+    q = web.queries_for("Puthiyedam", "India", TODAY, ["Kalady", "Perumbavoor"], "Kochi")
+    assert q[0][1] == "festivals fairs exhibitions in Kochi India 01 to 05 December 2026"
+    assert q[1][1].startswith("concerts live music shows in Kochi India")
+    assert q[2][1] == "events this weekend in Kalady, Kochi India 05-06 December 2026"
+    assert q[3][1].endswith("Kalady, Perumbavoor, Kochi India December 2026")
+    assert all("Puthiyedam" not in text for _, text in q)
+
+
+def test_page_must_name_a_place_of_the_area():
+    names = ["Puthiyedam", "Kalady", "Kochi", "Cochin"]
+    assert web.mentions("Live at Bolgatty Palace, Cochin on 5 Dec", names)
+    assert not web.mentions("Fast-food value meals return to menus across the US", names)
+    assert not web.mentions("Kochin-style curry", ["Kochi"])  # whole words only
+
+
+def test_area_city_is_the_biggest_close_by(monkeypatch):
+    async def fake_places(lat, lng, categories, within_km, key):
+        if categories == "populated_place.city":
+            return [{"name": "Ernakulam", "names": ["Ernakulam"], "pop": 612343, "km": 27.0},
+                    {"name": "Kochi", "names": ["Kochi", "Cochin"], "pop": 677381, "km": 28.0},
+                    {"name": "Thrissur", "names": ["Thrissur"], "pop": 315596, "km": 55.0}]
+        return [{"name": n, "names": [n], "pop": 0, "km": k}
+                for n, k in [("Kalady", 2.9), ("Perumbavoor", 5.3), ("Angamaly", 7.8), ("Aluva", 9.5)]]
+
+    class FakeRedis:
+        async def hset(self, *a, **k):
+            return 1
+
+    monkeypatch.setattr(areas, "_places", fake_places)
+    monkeypatch.setattr(config, "redis", lambda: FakeRedis())
+    a = asyncio.run(areas.nearby_names("10.00_76.25", {"lat": "10.14", "lng": "76.43", "place": "Puthiyedam"}, "k"))
+    assert a["city"] == "Kochi"
+    assert a["towns"] == "Kalady|Perumbavoor|Angamaly"
+    assert {"Puthiyedam", "Cochin", "Kochi"} <= set(a["names"].split("|"))
+
+
+class _Redis:
+    """Just enough Redis for areas.touch and runner.discover."""
+
+    def __init__(self):
+        self.h: dict[str, dict] = {}
+        self.z: dict[str, dict] = {}
+
+    async def hset(self, key, field=None, value=None, mapping=None):
+        self.h.setdefault(key, {}).update(mapping or {field: value})
+        return 1
+
+    async def hgetall(self, key):
+        return dict(self.h.get(key, {}))
+
+    async def hdel(self, key, *fields):
+        for f in fields:
+            self.h.get(key, {}).pop(f, None)
+        return 1
+
+    async def expire(self, *a):
+        return 1
+
+    async def zadd(self, key, mapping, nx=False):
+        z = self.z.setdefault(key, {})
+        for m, v in mapping.items():
+            if not (nx and m in z):
+                z[m] = v
+        return 1
+
+
+def test_picked_place_does_not_move_the_push_spot(monkeypatch):
+    r = _Redis()
+    monkeypatch.setattr(config, "redis", lambda: r)
+    asyncio.run(areas.touch(7, 51.5072, -0.1276, 0, picked=True))
+    assert "nearbuzz:user:7" not in r.h and "7" not in r.z.get("nearbuzz:users", {})
+    london = areas.cell_of(51.5072, -0.1276)
+    assert london in r.z["nearbuzz:areas"] and london in r.z["nearbuzz:pending"]
+    asyncio.run(areas.touch(7, 10.12231, 76.33203, 330))
+    assert r.h["nearbuzz:user:7"]["cell"] == areas.cell_of(10.12231, 76.33203)
+
+
+def test_new_area_stays_preparing_while_its_first_pages_are_read(monkeypatch):
+    r = _Redis()
+    cell = "51.50_-0.25"
+    seen = []
+
+    async def fresh(c):
+        return {"cell": c}
+
+    async def named(c, a, key):
+        return {**a, "place": "Westminster", "country": "United Kingdom"}
+
+    async def crawl(ids, cfg):
+        seen.append(dict(r.h[f"nearbuzz:area:{cell}"]))
+
+    class Db:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def commit(self):
+            pass
+
+    async def no_sites(db):
+        return set()
+
+    async def asked(q):
+        return True
+
+    async def found(*a, **k):
+        return [{"url": "https://example.org/events"}]
+
+    async def added(*a, **k):
+        return 1
+
+    monkeypatch.setattr(config, "redis", lambda: r)
+    monkeypatch.setattr(areas, "area", fresh)
+    monkeypatch.setattr(areas, "name_area", named)
+    monkeypatch.setattr(areas, "nearby_names", named)
+    monkeypatch.setattr(runner, "async_session", Db)
+    monkeypatch.setattr(runner, "_shut_sites", no_sites)
+    monkeypatch.setattr(runner, "_first_ask", asked)
+    monkeypatch.setattr(runner, "_add_source", added)
+    monkeypatch.setattr(runner, "crawl_ids", crawl)
+    monkeypatch.setattr(web, "tavily_search", found)
+    monkeypatch.setattr(web, "pick_urls", lambda results, skip: [x["url"] for x in results])
+    cfg = {"geoapify_key": "k", "blocked": set(), "tavily_key": "t", "tavily_monthly": 950}
+    asyncio.run(runner.discover(cell, cfg))
+    # While the first pages were read the area said so; after, it no longer does.
+    assert seen and seen[0].get("first_read_at") and seen[0].get("discovered_at")
+    assert "first_read_at" not in r.h[f"nearbuzz:area:{cell}"]
+
+
+def test_events_reach_30_km_and_offers_20_km():
+    class Row:
+        def __init__(self, d):
+            self._mapping = d
+
+    class Res:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def all(self):
+            return self.rows
+
+    class DB:
+        async def execute(self, *a, **k):
+            return Res([Row(r) for r in rows])
+
+    def row(i, kind, km):
+        return {"id": i, "kind": kind, "title": f"{kind} number {i}", "place_precision": "venue",
+                "verified_by": "page", "start_date": TODAY, "end_date": None, "dates": None,
+                "dist_m": km * 1000, "source_url": "https://example.org/p", "checked_at": None}
+
+    rows = [row(1, "event", 25), row(2, "offer", 25), row(3, "offer", 15)]
+    res = asyncio.run(serve.nearby(DB(), 10.14, 76.43, TODAY))
+    assert [c["id"] for c in res["events"]] == [1]
+    assert [c["id"] for c in res["offers"]] == [3]
 
 
 def test_area_cells_are_quarter_degrees():
@@ -179,6 +353,14 @@ def test_same_event_from_two_sites_is_shown_once():
             _row(4, "Kings of Convenience", date(2026, 12, 3))]
     kept = serve._merge(rows)
     assert sorted(r["id"] for r in kept) == [2, 3, 4]  # the venue-pinned copy wins
+
+
+def test_same_event_with_a_longer_name_is_shown_once():
+    base = {"kind": "event", "place_precision": "venue", "verified_by": "page",
+            "start_date": TODAY, "end_date": None}
+    rows = [dict(base, title="Manorama Hortus"),
+            dict(base, title="Manorama Hortus | Art & Literature Festival")]
+    assert len(serve._merge(rows)) == 1
 
 
 def test_card_lists_only_days_inside_the_window():

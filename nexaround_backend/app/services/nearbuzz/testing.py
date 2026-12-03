@@ -66,11 +66,13 @@ async def test_areas(db, force: bool = False) -> list[dict]:
         "JOIN nearbuzz_listings l ON ST_DWithin(l.location::geography, "
         "  ST_SetSRID(ST_MakePoint(v.lng, v.lat), 4326)::geography, :m) "
         "WHERE NOT l.hidden AND l.location IS NOT NULL "
-        "AND coalesce(l.end_date, l.start_date) >= :today AND (l.start_date IS NULL OR l.start_date <= :last) "
+        "AND ((coalesce(l.end_date, l.start_date) >= :today AND (l.start_date IS NULL OR l.start_date <= :last)) "
+        "  OR (l.kind = 'offer' AND l.start_date IS NULL AND l.end_date IS NULL "
+        "      AND l.checked_at > now() - interval '2 days')) "
         "GROUP BY v.cell"
     ), {
         "cells": [s["cell"] for s in spots], "lats": [s["lat"] for s in spots],
-        "lngs": [s["lng"] for s in spots], "m": config.RADIUS_KM * 1000, "today": today, "last": last,
+        "lngs": [s["lng"] for s in spots], "m": config.EVENT_RADIUS_KM * 1000, "today": today, "last": last,
     })).all()}
     picked = sorted((s for s in spots if rough.get(s["cell"])), key=lambda s: -rough[s["cell"]])[:_EXACT_MAX]
     out = []

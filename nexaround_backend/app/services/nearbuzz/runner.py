@@ -1,7 +1,7 @@
 """The NearBuzz worker loop (leader only, in app/worker.py).
 
 Every minute:
-  1. a new area (or one not searched for a week) gets its Tavily page search,
+  1. a new area (or one not searched for 2 days) gets its Tavily page search,
      and its pages are read straight away, so the explorer who asked sees
      results within a few minutes;
   2. pages of active areas not read for ~20 h are read again (only changed
@@ -11,6 +11,7 @@ Every minute:
 It runs apart from the Odyssey job slots, so it never delays a trip plan.
 """
 import asyncio
+import hashlib
 import logging
 import time
 import urllib.parse
@@ -74,27 +75,68 @@ async def _discover_next(cfg: dict) -> None:
 async def discover(cell: str, cfg: dict) -> int:
     """Tavily search for one area, save the pages, read them now."""
     a = await areas.area(cell)
+    first = not a.get("discovered_at")
     a = await areas.name_area(cell, a, cfg["geoapify_key"])
     place, country = a.get("place"), a.get("country")
     if not place or not country:
         logger.info("nearbuzz: area %s has no name yet; retry later", cell)
         await config.redis().zadd("nearbuzz:pending", {cell: time.time() + 3600})
         return 0
+    a = await areas.nearby_names(cell, a, cfg["geoapify_key"])
+    towns = [t for t in (a.get("towns") or "").split("|") if t]
     today = web.local_today(int(a.get("tz") or 0))
     new_ids = []
     async with async_session() as db:
-        for kind, q in web.queries_for(place, country, today).items():
+        skip = cfg["blocked"] | await _shut_sites(db)
+        for kind, q in web.queries_for(place, country, today, towns, a.get("city") or None):
+            if not await _first_ask(q):
+                continue  # a nearby area asked the same lately; its pages serve everyone
             results = await web.tavily_search(q, cfg["tavily_key"], cfg["tavily_monthly"])
-            for url in web.pick_urls(results, cfg["blocked"]):
+            for url in web.pick_urls(results, skip):
                 sid = await _add_source(db, url, kind, cell, country, "tavily")
                 if sid:
                     new_ids.append(sid)
         await db.commit()
-    await config.redis().hset(f"nearbuzz:area:{cell}", "discovered_at", str(int(time.time())))
+    key = f"nearbuzz:area:{cell}"
+    # A brand-new area stays "preparing" until its first pages are read, or
+    # the app would keep the empty answer for hours (2026-12-03).
+    reading = first and bool(new_ids)
+    if reading:
+        await config.redis().hset(key, "first_read_at", str(int(time.time())))
+    await config.redis().hset(key, "discovered_at", str(int(time.time())))
     logger.info("nearbuzz: area %s (%s, %s): %d new pages", cell, place, country, len(new_ids))
     if new_ids:
-        await crawl_ids(new_ids, cfg)
+        try:
+            await crawl_ids(new_ids, cfg)
+        finally:
+            if reading:
+                await config.redis().hdel(key, "first_read_at")
     return len(new_ids)
+
+
+async def _shut_sites(db) -> set[str]:
+    """Sites that turn our reader away (403 / robots.txt) on every page we
+    tried, at least twice, and never gave a listing: picking them wastes a
+    search slot (EazyDiner, Swiggy and Zomato for Kochi's food offers,
+    2026-12-03)."""
+    from sqlalchemy import text as sql
+    rows = (await db.execute(sql(
+        "SELECT domain FROM nearbuzz_sources GROUP BY domain "
+        "HAVING count(*) FILTER (WHERE last_error IN ('http_403', 'http_401', 'robots')) >= 2 "
+        "AND max(listings_count) = 0 "
+        "AND count(*) FILTER (WHERE last_error IS NULL OR last_error NOT IN ('http_403', 'http_401', 'robots')) = 0"
+    ))).all()
+    return {r[0].removeprefix("www.") for r in rows}
+
+
+async def _first_ask(query: str) -> bool:
+    """True unless this exact search ran in the last REDISCOVER_DAYS (areas
+    next to each other share their city's searches)."""
+    key = "nearbuzz:asked:" + hashlib.sha1(query.lower().encode()).hexdigest()[:20]
+    try:
+        return bool(await config.redis().set(key, "1", nx=True, ex=config.REDISCOVER_DAYS * 86400 - 3600))
+    except Exception:
+        return True
 
 
 async def _add_source(db, url: str, kind: str, cell: str, country: str | None, found_by: str) -> int | None:
@@ -194,6 +236,14 @@ async def crawl_one(c, source_id: int, cfg: dict) -> str:
                 src.content_hash, src.last_error = h, "too little text"
                 await db.commit()
                 return "empty"
+            names = [n for n in (a.get("names") or "").split("|") if n]
+            if names and src.found_by != "admin" and not web.mentions(text, names):
+                # Not about this area (a 2022 US news story, a company list):
+                # not worth a Gemini read. Read again only if the page changes.
+                src.listings_count = await store.save(db, src, [])
+                src.content_hash, src.last_error = h, "not about this area"
+                await db.commit()
+                return "elsewhere"
             if await config.used(config.pages_key()) >= cfg["daily_pages"]:
                 # Leave the hash alone: the page is read tomorrow instead.
                 src.last_error = "daily page cap"
@@ -204,6 +254,10 @@ async def crawl_one(c, source_id: int, cfg: dict) -> str:
                 items = await extract.read_page(text, place, country, today, cfg["gemini_key"])
             except Exception as e:
                 src.last_error = f"gemini {type(e).__name__}"[:80]
+                # Try again within the hour, not tomorrow: on 2026-12-03 a new
+                # area's pages all failed during a Gemini billing block.
+                src.last_fetched_at = (datetime.now(timezone.utc) - timedelta(hours=config.REREAD_HOURS)
+                                       + timedelta(minutes=config.GEMINI_RETRY_MIN))
                 await db.commit()
                 return "gemini_failed"
         else:
