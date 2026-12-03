@@ -7,9 +7,9 @@ import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_format.dar
 
 /// NearBuzz look. "Magazine" (idea B, 2026-12-02), then "less text"
 /// (2026-12-02): events as photo cards that say only the date and title —
-/// the next one big, two smaller after (idea 3); food offers as photo tiles
-/// with a deal sticker when there are 3 or more (idea 2), else as small
-/// dashed coupons (idea 3). Everything else is on the details screen.
+/// the next one big, two smaller after (idea 3); food offers as small dashed
+/// coupons, two side by side (idea 3; the sideways row of photo tiles for 3
+/// or more was dropped 2026-12-03). Everything else is on the details screen.
 class NB {
   NB._();
   static const teal = Color(0xFF007A7C);
@@ -158,68 +158,26 @@ class NearbuzzEventCard extends StatelessWidget {
   }
 }
 
-/// A food offer as a photo tile with a deal sticker (idea 2), for a row of
-/// 3 or more: the place's name and until when under it, nothing else.
-class NearbuzzOfferTile extends StatelessWidget {
-  const NearbuzzOfferTile({super.key, required this.item, this.onTap, this.size = 150});
+/// Up to two coupons side by side, sharing the width (a lone one fills it).
+class NearbuzzCouponRow extends StatelessWidget {
+  const NearbuzzCouponRow({super.key, required this.items, required this.onTap});
 
-  final NearbuzzItem item;
-  final VoidCallback? onTap;
-  final double? size;
+  final List<NearbuzzItem> items;
+  final ValueChanged<NearbuzzItem> onTap;
 
   @override
   Widget build(BuildContext context) {
-    final i = item;
-    final (big, small) = NearbuzzFormat.couponWords(i);
-    final until = NearbuzzFormat.when(i);
-    return SizedBox(
-      width: size,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          AspectRatio(
-            aspectRatio: 1,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(20),
-              child: Stack(fit: StackFit.expand, children: [
-                NearbuzzPhoto(item: i, iconSize: 36),
-                Positioned(
-                  top: 10,
-                  left: 10,
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(9, 6, 9, 5),
-                    decoration: BoxDecoration(
-                      color: NB.sticker,
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 10, offset: Offset(0, 4))],
-                    ),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      Text(big,
-                          style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800, height: 1)),
-                      if (small.isNotEmpty)
-                        Text(small,
-                            style: const TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w800)),
-                    ]),
-                  ),
-                ),
-              ]),
-            ),
-          ),
-          const SizedBox(height: 7),
-          Text(NearbuzzFormat.offerName(i),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: NB.ink)),
-          if (until.isNotEmpty)
-            Text(until, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: NB.muted)),
-        ]),
-      ),
-    );
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      for (var n = 0; n < items.length; n++) ...[
+        if (n > 0) const SizedBox(width: 10),
+        Expanded(child: NearbuzzOfferMini(item: items[n], onTap: () => onTap(items[n]))),
+      ],
+    ]);
   }
 }
 
-/// A food offer as a small dashed coupon (idea 3), when there are only 1–2:
-/// the deal big, the place's name, until when.
+/// A food offer as a small dashed coupon (idea 3): the deal big, the place's
+/// name, until when.
 class NearbuzzOfferMini extends StatelessWidget {
   const NearbuzzOfferMini({super.key, required this.item, this.onTap});
 

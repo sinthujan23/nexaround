@@ -4,18 +4,19 @@ import 'package:flutter/material.dart';
 import 'package:nexaround_app/features/nearbuzz/data/nearbuzz_service.dart';
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_page.dart';
 
-/// NearBuzz's round button in Home's top row, right after the EXPLORING
-/// badge.
+/// NearBuzz's button in Home's top row, right after the EXPLORING badge:
+/// the "Neon sign" (Idea I, picked 2026-12-03), a small dark round sign with
+/// "Near Buzz" on it and a red bubble with the number of events and food
+/// offers near the explorer.
 ///
-/// History: the red sticker that hung under EXPLORING crowded the top of Home
-/// (TL, 2026-12-03), so NearBuzz moved into the top row. The dark neon sign
-/// tried next was hard to read. The TL asked for the earlier red with bold
-/// white letters, active only when something is near:
-///  * something near: a red circle with bold white "Near Buzz", a white
-///    bubble with the number in red, and a soft shine every 6 s; a tap opens
+/// TL feedback on the sign: the button is good, but its pale pink letters
+/// were hard to read; the earlier sticker's bold white-on-red letters were
+/// good. So the letters are bold white with a red neon glow. Also: active
+/// only when there are events or offers, otherwise disabled.
+///  * something near: the neon glows and flickers now and then; a tap opens
 ///    NearBuzz;
-///  * nothing near: disabled, a light grey circle with grey "Near Buzz"
-///    (still readable), no number, no motion, and a tap does nothing.
+///  * nothing near: the neon is switched off (grey letters, no glow, no
+///    bubble) and a tap does nothing.
 /// Hidden only where NearBuzz is switched off for the account, and before the
 /// first answer.
 ///
@@ -31,8 +32,18 @@ class NearbuzzHeaderButton extends StatefulWidget {
 
 class _NearbuzzHeaderButtonState extends State<NearbuzzHeaderButton>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  static const _period = Duration(seconds: 6);
-  static const _shineMs = 900.0;
+  /// One flicker every 7 s; the rest of the time the neon glows steadily.
+  static const _period = Duration(seconds: 7);
+
+  /// The flicker, as (ms into the loop, brightness 0–1): off, on, a dip, on.
+  static const _flicker = <(double, double)>[
+    (0, 1),
+    (60, 0.2),
+    (130, 1),
+    (240, 1),
+    (290, 0.35),
+    (360, 1),
+  ];
   static const _recheck = Duration(minutes: 2);
   static const _recheckMax = 6;
 
@@ -105,8 +116,20 @@ class _NearbuzzHeaderButtonState extends State<NearbuzzHeaderButton>
     } else {
       _loop
         ..stop()
-        ..value = 0.5; // a quiet moment of the loop: no shine
+        ..value = 0.5; // a steady moment of the loop
     }
+  }
+
+  /// How bright the neon is at [ms] into the loop.
+  static double _glowAt(double ms) {
+    for (var i = 1; i < _flicker.length; i++) {
+      final (t1, v1) = _flicker[i];
+      if (ms <= t1) {
+        final (t0, v0) = _flicker[i - 1];
+        return v0 + (v1 - v0) * ((ms - t0) / (t1 - t0));
+      }
+    }
+    return 1;
   }
 
   @override
@@ -130,13 +153,9 @@ class _NearbuzzHeaderButtonState extends State<NearbuzzHeaderButton>
               active
                   ? AnimatedBuilder(
                       animation: _loop,
-                      builder: (_, __) {
-                        final ms = _loop.value * _period.inMilliseconds;
-                        // The shine crosses from left (-2) to right (+2), then rests off the button.
-                        return _Circle(active: true, shine: ms < _shineMs ? -2 + 4 * (ms / _shineMs) : null);
-                      },
+                      builder: (_, __) => _Sign(glow: _glowAt(_loop.value * _period.inMilliseconds)),
                     )
-                  : const _Circle(active: false, shine: null),
+                  : const _Sign(glow: null),
               if (active)
                 Positioned(
                   right: -4,
@@ -147,20 +166,14 @@ class _NearbuzzHeaderButtonState extends State<NearbuzzHeaderButton>
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: Colors.white,
+                      color: const Color(0xFFE11D48),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFFFFE4E6), width: 1.5),
-                      boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 4, offset: Offset(0, 1))],
+                      border: Border.all(color: Colors.white, width: 1.5),
                     ),
                     child: Text(
                       count > 99 ? '99+' : '$count',
                       textScaler: TextScaler.noScaling,
-                      style: const TextStyle(
-                        color: Color(0xFFE11D48),
-                        fontSize: 10,
-                        fontWeight: FontWeight.w900,
-                        height: 1,
-                      ),
+                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w900, height: 1),
                     ),
                   ),
                 ),
@@ -172,70 +185,56 @@ class _NearbuzzHeaderButtonState extends State<NearbuzzHeaderButton>
   }
 }
 
-/// The round button itself. [shine]: where the shine's centre is, in
-/// Alignment units across the button; null for none.
-class _Circle extends StatelessWidget {
-  const _Circle({required this.active, required this.shine});
+/// The round neon sign. [glow] is how bright the neon is (0–1); null:
+/// switched off (nothing near).
+class _Sign extends StatelessWidget {
+  const _Sign({required this.glow});
 
-  final bool active;
-  final double? shine;
+  final double? glow;
+
+  static const _pink = Color(0xFFFF2D6F);
+  static const _softPink = Color(0xFFFF4D8D);
+  static const _red = Color(0xFFE11D48);
 
   @override
   Widget build(BuildContext context) {
-    final s = shine;
+    final g = glow;
+    final on = g != null;
     return Container(
       width: 46,
       height: 46,
+      alignment: Alignment.center,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: active
-            ? const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFFFF6B6B), Color(0xFFE11D48)],
-              )
-            : null,
-        color: active ? null : const Color(0xFFEEF1F2),
-        border: Border.all(color: active ? Colors.white : const Color(0xFFD5DBDD), width: active ? 1.5 : 1),
-        boxShadow: active
-            ? const [BoxShadow(color: Color(0x479F1239), blurRadius: 8, offset: Offset(0, 3))]
-            : null,
+        gradient: const RadialGradient(
+          center: Alignment(0, -0.2),
+          radius: 0.8,
+          colors: [Color(0xFF2A1830), Color(0xFF120C16)],
+        ),
+        border: Border.all(
+          color: on ? _softPink.withValues(alpha: 0.55) : const Color(0xFF3A3340),
+          width: 1.5,
+        ),
+        boxShadow: on ? [BoxShadow(color: _pink.withValues(alpha: 0.35 * g), blurRadius: 8)] : null,
       ),
-      child: ClipOval(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Center(
-              child: Text(
-                'Near\nBuzz',
-                textAlign: TextAlign.center,
-                textScaler: TextScaler.noScaling,
-                style: TextStyle(
-                  color: active ? Colors.white : const Color(0xFF8A969B),
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w900,
-                  height: 1.02,
-                  letterSpacing: 0.1,
-                ),
-              ),
-            ),
-            if (s != null)
-              IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment(s - 0.6, -0.3),
-                      end: Alignment(s + 0.6, 0.3),
-                      colors: [
-                        Colors.white.withValues(alpha: 0),
-                        Colors.white.withValues(alpha: 0.5),
-                        Colors.white.withValues(alpha: 0),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-          ],
+      child: Text(
+        'Near\nBuzz',
+        textAlign: TextAlign.center,
+        textScaler: TextScaler.noScaling,
+        style: TextStyle(
+          // Bold white, dimming only a little in the flicker, so it is
+          // always easy to read (TL, 2026-12-03).
+          color: on ? Color.lerp(const Color(0xFFF3D3DE), Colors.white, g) : const Color(0xFF8E8694),
+          fontSize: 10.5,
+          fontWeight: FontWeight.w900,
+          height: 1.02,
+          shadows: on
+              ? [
+                  Shadow(color: _red.withValues(alpha: g), blurRadius: 3),
+                  Shadow(color: _pink.withValues(alpha: g), blurRadius: 7),
+                  Shadow(color: _red.withValues(alpha: 0.8 * g), blurRadius: 12),
+                ]
+              : null,
         ),
       ),
     );

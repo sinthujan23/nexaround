@@ -29,8 +29,10 @@ class _NearbuzzPageState extends State<NearbuzzPage> with TracksFeature<Nearbuzz
   @override
   String get trackedFeature => AppFeature.nearbuzz;
 
-  /// From this many offers on they show as a row of photo tiles (idea 2).
-  static const _tilesFrom = 3;
+  /// Food offers on this page: two coupons side by side, the rest under
+  /// "See all". (The sideways-scrolling photo tiles for 3 or more were
+  /// dropped on 2026-12-03: the coupons were wanted at any count.)
+  static const _offersShown = 2;
 
   NearbuzzResult? _result;
   bool _loading = true;
@@ -224,7 +226,7 @@ class _NearbuzzPageState extends State<NearbuzzPage> with TracksFeature<Nearbuzz
       NearbuzzSectionTitle(
         title: 'Food offers',
         count: offers.length,
-        onSeeAll: offers.length >= _tilesFrom ? () => _seeAll('Food offers', offers) : null,
+        onSeeAll: offers.length > _offersShown ? () => _seeAll('Food offers', offers) : null,
       ),
       _offers(offers),
     ];
@@ -261,36 +263,17 @@ class _NearbuzzPageState extends State<NearbuzzPage> with TracksFeature<Nearbuzz
     ];
   }
 
-  /// 3 or more: a row of photo tiles (idea 2). 1–2: small coupons (idea 3).
+  /// The first two offers as small coupons side by side (idea 3).
   Widget _offers(List<NearbuzzItem> offers) {
     if (offers.isEmpty) {
       return NearbuzzEmptyBox(icon: Icons.local_offer_outlined, text: 'No promotions $_dayWords');
     }
-    if (offers.length >= _tilesFrom) {
-      return SizedBox(
-        height: 204,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          itemCount: offers.length,
-          separatorBuilder: (_, __) => const SizedBox(width: 12),
-          itemBuilder: (_, n) => NearbuzzOfferTile(
-            item: offers[n],
-            onTap: () => openNearbuzzDetails(context, offers[n]),
-          ),
-        ),
-      );
-    }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        for (var n = 0; n < offers.length; n++) ...[
-          if (n > 0) const SizedBox(width: 10),
-          Expanded(
-            child: NearbuzzOfferMini(item: offers[n], onTap: () => openNearbuzzDetails(context, offers[n])),
-          ),
-        ],
-      ]),
+      child: NearbuzzCouponRow(
+        items: offers.take(_offersShown).toList(),
+        onTap: (i) => openNearbuzzDetails(context, i),
+      ),
     );
   }
 
@@ -308,8 +291,8 @@ class _NearbuzzPageState extends State<NearbuzzPage> with TracksFeature<Nearbuzz
       );
 }
 
-/// "See all": every event as a big photo card, or every offer as a photo
-/// tile in two columns.
+/// "See all": every event as a big photo card, or every offer as a coupon,
+/// two side by side.
 class NearbuzzListPage extends StatelessWidget {
   const NearbuzzListPage({super.key, required this.title, required this.items});
 
@@ -339,19 +322,13 @@ class NearbuzzListPage extends StatelessWidget {
                 onTap: () => openNearbuzzDetails(context, items[n]),
               ),
             )
-          : GridView.builder(
+          : ListView.separated(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: 18,
-                crossAxisSpacing: 12,
-                childAspectRatio: 0.74,
-              ),
-              itemCount: items.length,
-              itemBuilder: (_, n) => NearbuzzOfferTile(
-                item: items[n],
-                size: null,
-                onTap: () => openNearbuzzDetails(context, items[n]),
+              itemCount: (items.length + 1) ~/ 2,
+              separatorBuilder: (_, __) => const SizedBox(height: 10),
+              itemBuilder: (_, n) => NearbuzzCouponRow(
+                items: items.skip(n * 2).take(2).toList(),
+                onTap: (i) => openNearbuzzDetails(context, i),
               ),
             ),
     );
