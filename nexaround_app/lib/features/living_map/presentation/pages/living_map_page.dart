@@ -8,7 +8,7 @@ import 'package:nexaround_app/core/constants/place_bands.dart';
 import 'package:nexaround_app/core/utils/place_sections.dart';
 import 'package:nexaround_app/features/feedback/presentation/widgets/tell_us_button.dart';
 import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_home_card.dart';
-import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_badge_sticker.dart';
+import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_neon_button.dart';
 import 'package:nexaround_app/core/network/api_client.dart';
 import 'package:nexaround_app/core/widgets/glass_card.dart';
 import 'package:nexaround_app/features/attractions/presentation/pages/attraction_detail_page.dart';
@@ -242,8 +242,6 @@ class _LivingMapPageState extends State<LivingMapPage>
   // The home page, and the Travel Stories row across it.
   final ScrollController _homeScroll = ScrollController();
 
-  /// Ties the NearBuzz sticker to the EXPLORING badge in the header.
-  final LayerLink _nearbuzzLink = LayerLink();
   final ScrollController _storiesScroll = ScrollController();
 
   /// Fires when [_travelStories] changes, for an open Explore page.
@@ -1011,15 +1009,26 @@ class _LivingMapPageState extends State<LivingMapPage>
                       backgroundColor: Colors.transparent,
                       elevation: 0,
                       toolbarHeight: 64,
-                      titleSpacing: 24,
+                      // 8 is also the least gap between the title and the
+                      // round buttons; the title's own padding keeps it 24
+                      // from the left edge.
+                      titleSpacing: 8,
                       centerTitle: false,
                       flexibleSpace: Container(
                         color: AppColors.background.withOpacity(0.95),
                       ),
-                      // EXPLORING (tap: change location). The red NearBuzz
-                      // sticker on its corner is drawn over the page (the app
-                      // bar would clip it) and follows the badge by this link.
-                      title: CompositedTransformTarget(link: _nearbuzzLink, child: _buildExploringCard()),
+                      // EXPLORING (tap: change location), then the NearBuzz
+                      // neon sign. On narrow phones the town name is cut first.
+                      title: Padding(
+                        padding: const EdgeInsets.only(left: 16),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(child: _buildExploringCard()),
+                            const NearbuzzNeonButton(),
+                          ],
+                        ),
+                      ),
                       actions: [
                         Padding(
                           padding: const EdgeInsets.only(right: 24),
@@ -1368,9 +1377,6 @@ class _LivingMapPageState extends State<LivingMapPage>
               // while it shows and lets every tap through while it doesn't.
               Positioned.fill(child: NearbuzzHomeCard(isActive: widget.isActive)),
 
-              // The red NearBuzz sticker on EXPLORING's bottom-right corner.
-              Positioned(left: 0, top: 0, child: NearbuzzBadgeSticker(link: _nearbuzzLink)),
-
               // Proximity alert bottom sheet
               if (_showProximityAlert && masterAttractions.isNotEmpty)
                 _buildProximityAlert(masterAttractions.first),
@@ -1511,7 +1517,7 @@ class _LivingMapPageState extends State<LivingMapPage>
     return GestureDetector(
       onTap: () => _showLocationSearchModal(context),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        padding: const EdgeInsets.fromLTRB(6, 6, 10, 6),
         decoration: BoxDecoration(
           color: AppColors.surface,
           borderRadius: BorderRadius.circular(100),
@@ -1532,7 +1538,7 @@ class _LivingMapPageState extends State<LivingMapPage>
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Container(
-                padding: const EdgeInsets.all(6),
+                padding: const EdgeInsets.all(5),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: AppColors.primaryGradient,
@@ -1546,10 +1552,10 @@ class _LivingMapPageState extends State<LivingMapPage>
                 child: const Icon(
                   Icons.near_me_rounded,
                   color: Colors.white,
-                  size: 14,
+                  size: 12,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
               Flexible(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1558,11 +1564,14 @@ class _LivingMapPageState extends State<LivingMapPage>
                   children: [
                     const Text(
                       'EXPLORING',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.clip,
                       style: TextStyle(
-                        fontSize: 8,
+                        fontSize: 7.5,
                         fontWeight: FontWeight.w900,
                         color: AppColors.brandGreen,
-                        letterSpacing: 2,
+                        letterSpacing: 1.4,
                       ),
                     ),
                     _currentLocationName == 'Locating...'
