@@ -32,6 +32,7 @@ from app.models.place_photo import PlacePhoto
 from app.models.explorer_points import ExplorerPointEvent
 from app.models.feedback import Feedback, SurveyRound, SurveyResponse, SurveyPrompt
 from app.models.nearbuzz import NearbuzzSource, NearbuzzListing
+from app.models.neva_question import NevaQuestion, NevaQuestionCategory
 from app.models.trip_wallet import (
     WalletTrip, WalletMember, WalletExpense, WalletExpenseShare, WalletSettlement,
 )

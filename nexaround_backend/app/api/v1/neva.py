@@ -16,7 +16,7 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.place import PlaceResponse
-from app.services import neva_service, neva_voice, plan_service
+from app.services import neva_questions, neva_service, neva_voice, plan_service
 from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,8 @@ class NevaChatRequest(BaseModel):
     history: Optional[list[ChatMessageItem]] = Field(None, description="Recent conversation history")
     # "voice": a short reply the app will read aloud.
     mode: Literal["text", "voice"] = "text"
+    # A ready-made question the traveller tapped (GET /neva/questions).
+    question_id: Optional[int] = Field(None, ge=1, le=2_147_483_647)
 
 
 class SpeechChunk(BaseModel):
@@ -113,6 +115,7 @@ async def neva_chat(
         raise HTTPException(status_code=500, detail="Gemini API Key not configured")
     has_location = body.latitude is not None and body.longitude is not None
     history_list = [h.model_dump() for h in body.history] if body.history else None
+    guide = await neva_questions.live_guide(db, body.question_id) if body.question_id else None
     try:
         reply = await neva_service.chat(
             body.message,
@@ -123,6 +126,7 @@ async def neva_chat(
             history=history_list,
             user_id=current_user.id,
             voice=body.mode == "voice",
+            guide=guide,
         )
     except neva_service.NevaUnavailable as e:
         # The app answers through the plain proxy instead.
@@ -133,6 +137,8 @@ async def neva_chat(
     # Signing costs nothing; speech is only made if the app asks for a clip.
     speech = neva_voice.speech_for(reply["text"], reply["lang"], current_user.id)
     await plan_service.count_neva(current_user.id)
+    if guide is not None:
+        await neva_questions.count_tap(body.question_id)
     return NevaChatResponse(**reply, speech=speech)
 
 

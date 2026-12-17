@@ -362,6 +362,21 @@ NEARBY_TERM_TYPES: dict[str, str] = {
 }
 
 
+# Where the traveller wants the closest one, whatever it is. Google otherwise
+# returns the 20 best known within the radius: for "pharmacy" in Downtown Dubai
+# the nearest it gave was 682 m away, with one 167 m away left out (2026-12-17).
+# Not for places people choose (restaurants, hotels, cafés): there the 20
+# nearest doors would bury the good ones.
+NEAREST_FIRST_TYPES = frozenset({
+    "atm", "bank", "gas_station", "parking", "car_wash", "car_repair",
+    "supermarket", "convenience_store", "pharmacy", "hospital", "medical_clinic",
+    "dentist", "dental_clinic", "doctor", "physiotherapist", "veterinary_care",
+    "bus_station", "train_station", "subway_station", "light_rail_station", "taxi_stand",
+    "church", "mosque", "hindu_temple", "synagogue", "buddhist_temple",
+    "post_office", "police", "fire_station", "library", "laundry",
+})
+
+
 def resolve_nearby_term(term: str) -> Optional[str]:
     """Map a free-text 'near me' search subject to a single Google Places type.
 
@@ -695,11 +710,13 @@ async def nearby_search_typed(
     headers = {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": google_maps_key,
-        "X-Goog-FieldMask": "places.id,places.displayName,places.location,places.types,places.photos"
+        # The address bills at the same rate as the name.
+        "X-Goog-FieldMask": "places.id,places.displayName,places.location,places.types,places.formattedAddress,places.photos"
     }
     body = {
         "maxResultCount": 20,
         "languageCode": "en",
+        "rankPreference": "DISTANCE" if place_type in NEAREST_FIRST_TYPES else "POPULARITY",
         "includedTypes": [place_type],
         "locationRestriction": {
             "circle": {

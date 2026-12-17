@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show File;
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:nexaround_app/app/theme/app_colors.dart';
@@ -15,7 +16,7 @@ import 'package:nexaround_app/core/services/google_places_service.dart';
 import 'package:nexaround_app/core/services/neva_service.dart';
 import 'package:nexaround_app/core/services/permission_service.dart';
 import 'package:nexaround_app/features/attractions/domain/entities/attraction.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:nexaround_app/features/ai_companion/presentation/widgets/neva_questions.dart';
 import 'package:nexaround_app/features/living_map/presentation/pages/smart_tourism_map_page.dart';
 
 class AiChatPage extends StatefulWidget {
@@ -23,8 +24,8 @@ class AiChatPage extends StatefulWidget {
 
   /// Optional context about a place the user is currently asking about.
   /// Expected keys: name, category, latitude, longitude.
-  /// When provided, the chip bar shows Food / Shopping / Services buttons
-  /// that fetch nearby venues around this place.
+  /// When provided, the questions and searches are about this place's
+  /// surroundings.
   final Map<String, dynamic>? placeContext;
 
   /// If set, the chat page auto-runs a nearby-places fetch for this category
@@ -54,14 +55,24 @@ class _AiChatPageState extends State<AiChatPage> with WidgetsBindingObserver {
   final ScrollController _scrollController = ScrollController();
   final List<_ChatMessage> _messages = [];
   bool _isTyping = false;
-  bool _showSuggestions = true;
   bool _isFetchingPlaces = false;
-  String? _activeCategoryChip;
-  // Resolved once so Neva can tailor answers to where the user actually is.
+  // A question is about to be sent by itself (initialPrompt, auto-fetch), so
+  // the welcome is not shown for the moment before it.
+  bool _autoStart = false;
+
+  // The ready-made questions, and the category whose list is open.
+  NevaQuestions _questions = NevaService.savedQuestions;
+  int? _openCategoryId;
+  bool _visible = false;
+  final FocusNode _inputFocus = FocusNode();
+
+  // Where the user is, so Neva can tailor answers to it. Looked up again after
+  // a while: this page stays alive for days, and "near me" must stay true.
   String? _userArea;
   double? _userLat;
   double? _userLng;
-  bool _locationResolved = false;
+  DateTime? _locatedAt;
+  static const Duration _locationFresh = Duration(minutes: 10);
   final GeminiService _geminiService = GeminiService();
 
   // Voice chat (2026-10-27): the question is recorded here and heard by the
@@ -71,6 +82,8 @@ class _AiChatPageState extends State<AiChatPage> with WidgetsBindingObserver {
   bool _isRecording = false;
   bool _heardSound = false;
   double _noiseFloor = 0;
+  // How loud the voice is right now, 0 to 1, for the listening panel.
+  final ValueNotifier<double> _voiceLevel = ValueNotifier(0);
   DateTime? _recordingStarted;
   DateTime? _lastSound;
   String? _recordingPath;
@@ -86,20 +99,19 @@ class _AiChatPageState extends State<AiChatPage> with WidgetsBindingObserver {
   // speech at all ends it unsent, so silence is never paid for.
   static const double _speechDb = -40;
 
-  static const List<Map<String, dynamic>> _nearbyCategories = [
-    {'id': 'Food & Drink', 'label': 'Food', 'icon': Icons.restaurant_rounded},
-    {'id': 'Shopping', 'label': 'Shopping', 'icon': Icons.shopping_bag_rounded},
-    {
-      'id': 'Experiences',
-      'label': 'Services',
-      'icon': Icons.miscellaneous_services_rounded,
-    },
+  // Shown when a place opened the chat and no ready-made questions are on.
+  static const List<({String id, String label, IconData icon})> _nearbyCategories = [
+    (id: 'Food & Drink', label: 'Food', icon: Icons.restaurant_rounded),
+    (id: 'Shopping', label: 'Shopping', icon: Icons.shopping_bag_rounded),
+    (id: 'Experiences', label: 'Services', icon: Icons.miscellaneous_services_rounded),
   ];
 
   bool get _hasPlaceContext {
     final ctx = widget.placeContext;
     return ctx != null && ctx['latitude'] != null && ctx['longitude'] != null;
   }
+
+  String get _placeName => (widget.placeContext?['name'] as String?) ?? 'this place';
 
   static const String _nevaSystemPrompt = '''
 You are Neva — a warm, witty, and effortlessly stylish FEMALE travel companion inside the NexAround app. Think of yourself as the user's smartest, most well-travelled girlfriend, the one who always knows the loveliest spots.
@@ -150,7 +162,8 @@ WHAT YOU NEVER DO:
 Your goal: make every traveller feel they have a brilliant, caring local friend who's got their back. 💖
 ''';
 
-  final List<String> _quickPrompts = [
+  // Shown in a new chat while no ready-made questions are switched on.
+  static const List<String> _quickPrompts = [
     '✨ Plan a 3-day itinerary',
     '📸 How to scan landmarks',
     '💸 Track travel budget',
@@ -163,6 +176,14 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _autoStart = (widget.initialPrompt ?? '').trim().isNotEmpty ||
+        (widget.autoFetchCategoryId != null && _hasPlaceContext);
+    _inputFocus.addListener(() {
+      // The question list makes room for the keyboard.
+      if (_inputFocus.hasFocus && _openCategoryId != null) {
+        setState(() => _openCategoryId = null);
+      }
+    });
     // Kick off location resolution early so the very first answer is local.
     _resolveUserLocation();
     _loadMessagesFromStorage().then((_) {
@@ -214,27 +235,12 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
           setState(() {
             _messages.clear();
             _messages.addAll(loaded);
-            _showSuggestions = false;
           });
           _scrollToBottom();
-          return;
         }
       }
     } catch (e) {
       debugPrint('Failed to load Neva chat history: $e');
-    }
-
-    if (_messages.isEmpty && mounted) {
-      setState(() {
-        _messages.add(
-          _ChatMessage(
-            text:
-                "Hey! I'm Neva ✨ Your personal travel companion. Whether you need hidden gems, local food tips, or a full itinerary — I've got you covered.\n\nWhat are we exploring today?",
-            isUser: false,
-            timestamp: DateTime.now(),
-          ),
-        );
-      });
     }
   }
 
@@ -253,7 +259,13 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
     }
   }
 
+  Future<void> _loadQuestions() async {
+    final questions = await NevaService.questions();
+    if (mounted) setState(() => _questions = questions);
+  }
+
   Future<void> _startNewChat() async {
+    if (_messages.isEmpty) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -261,7 +273,7 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Row(
           children: const [
-            Icon(Icons.auto_awesome_rounded, color: AppColors.primary, size: 22),
+            Icon(Icons.auto_awesome_rounded, color: AppColors.brandGreen, size: 22),
             SizedBox(width: 8),
             Text(
               'New Conversation',
@@ -280,7 +292,7 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
           ),
           FilledButton(
             style: FilledButton.styleFrom(
-              backgroundColor: AppColors.primary,
+              backgroundColor: AppColors.brandGreen,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
             onPressed: () => Navigator.pop(ctx, true),
@@ -291,17 +303,10 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
     );
 
     if (confirm == true && mounted) {
+      _stopSpeaking();
       setState(() {
         _messages.clear();
-        _showSuggestions = true;
-        _messages.add(
-          _ChatMessage(
-            text:
-                "Hey! I'm Neva ✨ Your personal travel companion. Whether you need hidden gems, local food tips, or a full itinerary — I've got you covered.\n\nWhat are we exploring today?",
-            isUser: false,
-            timestamp: DateTime.now(),
-          ),
-        );
+        _openCategoryId = null;
       });
       try {
         final box = Hive.isBoxOpen('neva_chat_box')
@@ -340,7 +345,6 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
     // (otherwise the user would just see the default greeting).
     if (widget.initialPrompt != null &&
         widget.initialPrompt != oldWidget.initialPrompt) {
-      _showSuggestions = false;
       Future.delayed(const Duration(milliseconds: 300), () {
         if (mounted) _sendMessage(widget.initialPrompt!);
       });
@@ -368,9 +372,9 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
     final anchorName = (ctx['name'] as String?) ?? 'this place';
 
     setState(() {
-      _activeCategoryChip = categoryId;
+      _autoStart = false;
+      _openCategoryId = null;
       _isFetchingPlaces = true;
-      _showSuggestions = false;
       _messages.add(
         _ChatMessage(
           text: 'Show me $label near $anchorName',
@@ -435,7 +439,8 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
   /// to where they actually are (e.g. "a day out with my gf" → ideas in their
   /// city). Best-effort: if location is unavailable she just answers generally.
   Future<void> _resolveUserLocation() async {
-    if (_locationResolved) return;
+    final at = _locatedAt;
+    if (at != null && DateTime.now().difference(at) < _locationFresh) return;
 
     // If this chat was opened for a specific place (AR flow), anchor to it.
     final ctx = widget.placeContext;
@@ -446,7 +451,8 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
       _userArea = (ctxName != null && ctxName.isNotEmpty)
           ? ctxName
           : await GooglePlacesService.reverseGeocode(_userLat!, _userLng!);
-      _locationResolved = true;
+      _locatedAt = DateTime.now();
+      if (mounted) setState(() {});
       return;
     }
 
@@ -459,7 +465,8 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
         pos.latitude,
         pos.longitude,
       );
-      _locationResolved = true;
+      _locatedAt = DateTime.now();
+      if (mounted) setState(() {});
     } catch (e) {
       debugPrint('Neva location resolve failed: $e');
     }
@@ -483,7 +490,16 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
     return parts.join(' ');
   }
 
-  void _sendMessage(String text) async {
+  /// A tap on a ready-made question.
+  void _askQuestion(NevaQuestion question) {
+    if (_isTyping || _isFetchingPlaces) {
+      _snack('One moment, Neva is still answering.');
+      return;
+    }
+    _sendMessage(question.text, questionId: question.id);
+  }
+
+  void _sendMessage(String text, {int? questionId}) async {
     if (text.trim().isEmpty) return;
     _stopSpeaking();
 
@@ -491,7 +507,8 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
       _messages.add(
         _ChatMessage(text: text, isUser: true, timestamp: DateTime.now()),
       );
-      _showSuggestions = false;
+      _autoStart = false;
+      _openCategoryId = null;
       _isTyping = true;
     });
     _saveMessagesToStorage();
@@ -499,29 +516,33 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
     _scrollToBottom();
 
     // Make sure Neva knows where the user is so the answer is local.
-    if (!_locationResolved) await _resolveUserLocation();
+    await _resolveUserLocation();
 
     final history = _buildRecentHistory();
 
     try {
       // The backend answers "where is…" questions with real places, which are
       // mapped under the reply. When it is unreachable, the plain proxy below
-      // answers exactly as before, without a map.
+      // answers exactly as before, without a map. Not for a ready-made
+      // question: those are about real places, which the proxy makes up.
       final reply = await NevaService.chat(
         message: text,
+        questionId: questionId,
         latitude: _userLat,
         longitude: _userLng,
         area: _userArea,
         history: history,
       );
       final rawResponse = reply?.text ??
-          await _geminiService.getResponse(
-            text,
-            systemInstruction: _nevaSystemPrompt,
-            context: _locationContext(),
-            temperature: 0.85,
-            history: history,
-          );
+          (questionId != null
+              ? nevaTroubleMessage(null)
+              : await _geminiService.getResponse(
+                  text,
+                  systemInstruction: _nevaSystemPrompt,
+                  context: _locationContext(),
+                  temperature: 0.85,
+                  history: history,
+                ));
       final parsed = _extractActions(rawResponse);
       final places = reply?.places ?? const <AttractionEntity>[];
 
@@ -566,8 +587,12 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
   void didChangeDependencies() {
     super.didChangeDependencies();
     // This tab stays mounted when the user switches away (home_page wraps
-    // hidden tabs in TickerMode(enabled: false)): stop listening and talking.
-    if (!TickerMode.of(context) && (_isRecording || _speakingMessage != null)) {
+    // hidden tabs in TickerMode(enabled: false)): stop listening and talking,
+    // and look for newly switched-on questions when the user comes back.
+    final visible = TickerMode.of(context);
+    if (visible && !_visible) _loadQuestions();
+    _visible = visible;
+    if (!visible && (_isRecording || _speakingMessage != null)) {
       Future.microtask(_stopVoice);
     }
   }
@@ -590,6 +615,8 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
     _playToken++;
     _recorder.dispose();
     _player.dispose();
+    _voiceLevel.dispose();
+    _inputFocus.dispose();
     super.dispose();
   }
 
@@ -600,6 +627,7 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
 
   Future<void> _startRecording() async {
     if (_isRecording || _isTyping) return;
+    _inputFocus.unfocus();
     await _stopSpeaking();
     if (!await _recorder.hasPermission()) {
       _snack('Allow microphone access to talk to Neva.');
@@ -633,7 +661,11 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
     _lastSound = null;
     _heardSound = false;
     _noiseFloor = 0;
-    setState(() => _isRecording = true);
+    _voiceLevel.value = 0;
+    setState(() {
+      _isRecording = true;
+      _openCategoryId = null;
+    });
     _amplitudeSub = _recorder
         .onAmplitudeChanged(const Duration(milliseconds: 150))
         .listen(_onAmplitude);
@@ -643,6 +675,8 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
   void _onAmplitude(Amplitude amp) {
     if (!_isRecording) return;
     final level = amp.current;
+    // Speech is around -40 to -10 dBFS.
+    _voiceLevel.value = ((level + 50) / 40).clamp(0.0, 1.0);
     // Some phones report -160 for the first frames, which says nothing about
     // the room; and a floor below -70 would make every room noise speech.
     if (level > -100 && level < _noiseFloor) {
@@ -692,12 +726,11 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
     final pending = _ChatMessage(text: '🎤 …', isUser: true, timestamp: DateTime.now());
     setState(() {
       _messages.add(pending);
-      _showSuggestions = false;
       _isTyping = true;
     });
     _scrollToBottom();
 
-    if (!_locationResolved) await _resolveUserLocation();
+    await _resolveUserLocation();
     final outcome = await NevaService.voice(
       audioPath: path,
       latitude: _userLat,
@@ -828,339 +861,513 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
 
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final bottomPadding = MediaQuery.of(context).padding.bottom;
-
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: nevaPage,
       resizeToAvoidBottomInset: false,
       body: Column(
         children: [
           _buildHeader(),
-          Expanded(
-            child: Stack(
-              children: [
-                Positioned(
-                  top: -100,
-                  right: -100,
-                  child: Container(
-                    width: 300,
-                    height: 300,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: AppColors.primary.withValues(alpha: 0.03),
-                    ),
-                  ),
-                ),
-                ListView.builder(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 20,
-                  ),
-                  itemCount: _messages.length + (_isTyping ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    if (index == _messages.length && _isTyping) {
-                      return _buildTypingIndicator();
-                    }
-                    return _buildMessageBubble(_messages[index], index);
-                  },
-                ),
-              ],
-            ),
-          ),
-          // Integrated Suggestions and Input Area
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.05),
-                  blurRadius: 20,
-                  offset: const Offset(0, -5),
-                ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_hasPlaceContext) ...[
-                  const SizedBox(height: 12),
-                  _buildQuickActions(),
-                  const SizedBox(height: 12),
-                  _buildNearbyChips(),
-                ],
-                if (_showSuggestions) ...[
-                  const SizedBox(height: 12),
-                  _buildQuickSuggestions(),
-                ],
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    12,
-                    16,
-                    bottomInset > 0
-                        ? 12
-                        : (bottomPadding > 0
-                              ? bottomPadding + 8
-                              : 16), // Clean safe-area responsive padding instead of a hardcoded 110px gap
-                  ),
-                  child: _buildInputBar(),
-                ),
-                SizedBox(height: bottomInset),
-              ],
-            ),
-          ),
+          if (_hasPlaceContext) _buildPlaceCard(),
+          Expanded(child: _buildConversation()),
+          _buildFooter(),
         ],
       ),
     );
   }
 
-  Widget _buildNevaAvatar(double size) {
+  Widget _buildConversation() {
+    final busy = _isTyping || _isFetchingPlaces;
+    if (_messages.isEmpty && !busy) {
+      if (_autoStart) return const SizedBox.shrink();
+      if (_hasPlaceContext) {
+        // Said on screen only: it is not part of the saved conversation.
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _buildMessageBubble(
+              _ChatMessage(
+                text: "You're asking about $_placeName. ✨ Ask me anything about it, "
+                    'or tap what you need near it.',
+                isUser: false,
+                timestamp: DateTime.now(),
+              ),
+            ),
+          ],
+        );
+      }
+      return NevaWelcome(
+        questions: _questions,
+        showQuestions: _openedCategory == null && !_isRecording,
+        onQuestion: _askQuestion,
+      );
+    }
+    return ListView.builder(
+      controller: _scrollController,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      itemCount: _messages.length + (busy ? 1 : 0),
+      itemBuilder: (context, index) {
+        if (index == _messages.length) return _buildTypingIndicator();
+        return _buildMessageBubble(_messages[index]);
+      },
+    );
+  }
+
+  /// The white panel at the bottom: the question buttons and the typing box,
+  /// or the listening panel while the user speaks.
+  Widget _buildFooter() {
+    final media = MediaQuery.of(context);
+    final keyboard = media.viewInsets.bottom;
+    const radius = BorderRadius.vertical(top: Radius.circular(26));
     return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        border: Border.all(color: Colors.white, width: 2),
+      decoration: const BoxDecoration(
+        borderRadius: radius,
         boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF64B5F6).withValues(alpha: 0.5),
-            blurRadius: 15,
-            spreadRadius: 2,
-          ),
+          BoxShadow(color: Color(0x14102828), blurRadius: 24, offset: Offset(0, -6)),
         ],
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(size / 2),
-        child: Image.asset(
-          'assets/images/neva_avatar.png',
-          fit: BoxFit.cover,
-          errorBuilder: (context, error, stackTrace) => Container(
-            color: const Color(0xFF1976D2),
-            child: const Center(
-              child: Icon(Icons.face_5_rounded, color: Colors.white, size: 20),
+      // A Material, so taps on the buttons and questions show their ripple.
+      child: Material(
+        color: Colors.white,
+        borderRadius: radius,
+        child: Padding(
+          padding: EdgeInsets.only(
+            top: 14,
+            // Above the keyboard, or above the app's bottom bar.
+            bottom: keyboard > 0
+                ? keyboard + 12
+                : (media.padding.bottom > 0 ? media.padding.bottom + 8 : 16),
+          ),
+          child: _isRecording
+              ? NevaListeningPanel(
+                  level: _voiceLevel,
+                  onStop: () => _finishRecording(manual: true),
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ..._buildChips(),
+                    _buildQuestionPanel(media),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: _buildInputBar(),
+                    ),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+
+  /// The buttons above the typing box: the categories of ready-made questions.
+  /// Until some are switched on in the admin panel, the older shortcuts.
+  List<Widget> _buildChips() {
+    final Widget chips;
+    if (!_questions.isEmpty) {
+      chips = NevaCategoryChips(
+        categories: _questions.categories,
+        openId: _openCategoryId,
+        onAll: _openAllCategories,
+        onCategory: (c) => _openCategory(c.id == _openCategoryId ? null : c.id),
+      );
+    } else if (_hasPlaceContext) {
+      chips = NevaChipRow(
+        chips: [
+          for (final c in _nearbyCategories)
+            NevaChip(
+              label: c.label,
+              icon: c.icon,
+              iconColor: AppColors.brandGreen,
+              onTap: () {
+                if (!_isFetchingPlaces) _fetchNearbyForCategory(c.id, c.label);
+              },
+            ),
+        ],
+      );
+    } else if (_messages.isEmpty) {
+      chips = NevaChipRow(
+        chips: [
+          for (final prompt in _quickPrompts)
+            NevaChip(label: prompt, onTap: () => _sendMessage(prompt)),
+        ],
+      );
+    } else {
+      return const [];
+    }
+    return [
+      if (_hasPlaceContext)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 9),
+          child: Text(
+            'Near $_placeName',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: nevaGrey,
             ),
           ),
         ),
-      ),
+      chips,
+      const SizedBox(height: 12),
+    ];
+  }
+
+  void _openCategory(int? id) {
+    _inputFocus.unfocus();
+    setState(() => _openCategoryId = id);
+  }
+
+  Future<void> _openAllCategories() async {
+    _inputFocus.unfocus();
+    final pick = await showNevaCategories(context, _questions.categories);
+    if (pick == null || !mounted) return;
+    final question = pick.question;
+    if (question != null) {
+      _askQuestion(question);
+    } else {
+      _openCategory(pick.category?.id);
+    }
+  }
+
+  NevaQuestionCategory? get _openedCategory {
+    for (final c in _questions.categories) {
+      if (c.id == _openCategoryId) return c;
+    }
+    return null;
+  }
+
+  Widget _buildQuestionPanel(MediaQueryData media) {
+    final open = _openedCategory;
+    // Less than half the screen, and never more than the header, the buttons
+    // and the typing box leave free.
+    final room = media.size.height -
+        media.padding.vertical -
+        media.viewInsets.bottom -
+        (_hasPlaceContext ? 370 : 260);
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+      alignment: Alignment.topCenter,
+      child: open == null || room < 120
+          ? const SizedBox(width: double.infinity)
+          : Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: NevaQuestionPanel(
+                category: open,
+                maxHeight: math.min(media.size.height * 0.44, room),
+                onClose: () => _openCategory(null),
+                onQuestion: _askQuestion,
+              ),
+            ),
     );
   }
 
-  Widget _buildUserAvatar(double size) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: Colors.black.withValues(alpha: 0.05),
-        border: Border.all(color: Colors.black12, width: 1),
-      ),
-      child: Icon(
-        Icons.person_rounded,
-        color: Colors.black26,
-        size: size * 0.6,
-      ),
-    );
-  }
-
-  Widget _buildHeader() {
-    final topPadding = MediaQuery.of(context).padding.top;
-
-    return Container(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        topPadding > 0 ? topPadding + 10 : 24,
-        24,
-        16,
-      ),
-      decoration: BoxDecoration(
-        color: AppColors.background,
-        border: const Border(
-          bottom: BorderSide(color: Colors.black12, width: 0.5),
+  void _openPlaceDirections() {
+    final lat = widget.placeContext?['latitude'];
+    final lng = widget.placeContext?['longitude'];
+    if (lat is! num || lng is! num) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SmartTourismMapPage(
+          initialLat: lat.toDouble(),
+          initialLng: lng.toDouble(),
+          destinationName: _placeName,
         ),
+      ),
+    );
+  }
+
+  /// The place this chat was opened for, with directions to it.
+  Widget _buildPlaceCard() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: nevaCardShadow,
       ),
       child: Row(
         children: [
-          if (Navigator.canPop(context)) ...[
-            GestureDetector(
-              onTap: () => Navigator.pop(context),
-              child: Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.black.withValues(alpha: 0.05),
-                  border: Border.all(color: Colors.black12),
-                ),
-                child: const Icon(
-                  Icons.arrow_back_ios_new_rounded,
-                  color: Colors.black87,
-                  size: 16,
-                ),
-              ),
+          const NevaCategoryTile(
+            (
+              icon: Icons.place_rounded,
+              background: AppColors.brandGreenLight,
+              color: AppColors.brandGreen,
             ),
-            const SizedBox(width: 12),
-          ],
-          _buildNevaAvatar(48),
+            size: 48,
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'NEVA',
+                  'Asking about',
                   style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w900,
-                    color: Colors.black,
-                    letterSpacing: 2,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: nevaGrey,
                   ),
                 ),
                 Text(
-                  'SPATIAL COGNITION PARTNER',
-                  style: TextStyle(
-                    fontSize: 9,
+                  _placeName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 17,
                     fontWeight: FontWeight.w800,
-                    color: Colors.black54,
-                    letterSpacing: 1,
+                    color: AppColors.charcoal,
                   ),
                 ),
               ],
             ),
           ),
-          Tooltip(
-            message: 'New Chat',
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(20),
-                onTap: _startNewChat,
-                child: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.black.withValues(alpha: 0.04),
-                    border: Border.all(color: Colors.black12, width: 0.8),
-                  ),
-                  child: const Icon(
-                    Icons.restart_alt_rounded,
-                    color: Colors.black87,
-                    size: 20,
-                  ),
+          const SizedBox(width: 10),
+          _buildGoButton(_openPlaceDirections),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGoButton(VoidCallback onTap) {
+    return Material(
+      color: const Color(0xFFE6F4F4),
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.directions_rounded, color: AppColors.brandGreenDark, size: 16),
+              SizedBox(width: 5),
+              Text(
+                'Go',
+                style: TextStyle(
+                  color: AppColors.brandGreenDark,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader() {
+    final topPadding = MediaQuery.of(context).padding.top;
+    // For a place, the card below already names it. "Nearby" means the name of
+    // the area was not found.
+    final area =
+        _hasPlaceContext || _userArea == 'Nearby' ? '' : (_userArea ?? '').trim();
+
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        topPadding > 0 ? topPadding + 8 : 24,
+        16,
+        12,
+      ),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: Color(0xFFE9EEEE))),
+      ),
+      child: Row(
+        children: [
+          if (Navigator.canPop(context)) ...[
+            _buildHeaderButton(
+              icon: Icons.arrow_back_ios_new_rounded,
+              size: 16,
+              tooltip: 'Back',
+              onTap: () => Navigator.pop(context),
             ),
+            const SizedBox(width: 12),
+          ],
+          const NevaAvatar(46),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Neva',
+                  style: TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.charcoal,
+                    letterSpacing: -0.2,
+                    height: 1.2,
+                  ),
+                ),
+                Row(
+                  children: [
+                    if (area.isNotEmpty) ...[
+                      const Icon(
+                        Icons.location_on_rounded,
+                        size: 14,
+                        color: AppColors.brandGreen,
+                      ),
+                      const SizedBox(width: 3),
+                    ],
+                    Flexible(
+                      child: Text(
+                        area.isNotEmpty ? area : 'Your travel companion',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.brandGreen,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          _buildHeaderButton(
+            icon: Icons.edit_square,
+            size: 18,
+            tooltip: 'New Chat',
+            onTap: _startNewChat,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildMessageBubble(_ChatMessage message, int index) {
-    final isUser = message.isUser;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 24),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: isUser
-            ? MainAxisAlignment.end
-            : MainAxisAlignment.start,
-        children: [
-          if (!isUser) ...[
-            Column(
-              children: [
-                _buildNevaAvatar(32),
-                const SizedBox(height: 4),
-                const Text(
-                  'NEVA',
-                  style: TextStyle(
-                    fontSize: 8,
-                    fontWeight: FontWeight.w900,
-                    color: Colors.black26,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(width: 10),
-          ],
-          Flexible(
-            child: Column(
-              crossAxisAlignment: isUser
-                  ? CrossAxisAlignment.end
-                  : CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: isUser ? Colors.black : Colors.white,
-                    borderRadius: BorderRadius.only(
-                      topLeft: const Radius.circular(20),
-                      topRight: const Radius.circular(20),
-                      bottomLeft: Radius.circular(isUser ? 20 : 4),
-                      bottomRight: Radius.circular(isUser ? 4 : 20),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.03),
-                        blurRadius: 10,
-                        offset: const Offset(0, 5),
-                      ),
-                    ],
-                    border: !isUser
-                        ? Border.all(color: Colors.black.withValues(alpha: 0.03))
-                        : null,
-                  ),
-                  child: isUser
-                      ? Text(
-                          message.text,
-                          style: const TextStyle(
-                            fontSize: 15,
-                            color: Colors.white,
-                            height: 1.5,
-                          ),
-                        )
-                      : _NevaFormattedText(
-                          message.text,
-                          baseStyle: const TextStyle(
-                            fontSize: 15,
-                            color: Colors.black87,
-                            height: 1.5,
-                          ),
-                        ),
-                ),
-                if (!isUser && message.speech != null && message.speech!.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  _buildSpeakButton(message),
-                ],
-                if (message.actions != null && message.actions!.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  _buildActionChips(message.actions!),
-                ],
-                if (message.places != null && message.places!.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  _NevaPlacesMap(
-                    places: message.places!,
-                    userLat: _userLat,
-                    userLng: _userLng,
-                    onExpand: () => _openPlacesMap(message),
-                  ),
-                  const SizedBox(height: 10),
-                  _buildPlacesList(message.places!),
-                ],
-              ],
-            ),
+  Widget _buildHeaderButton({
+    required IconData icon,
+    required double size,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: const Color(0xFFF3F6F6),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Icon(icon, size: size, color: AppColors.charcoal),
           ),
-          if (isUser) ...[const SizedBox(width: 10), _buildUserAvatar(32)],
-        ],
+        ),
       ),
+    );
+  }
+
+  Widget _buildMessageBubble(_ChatMessage message) {
+    final bubble = message.isUser ? _buildUserBubble(message) : _buildNevaBubble(message);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: bubble,
     ).animate().fade().slideY(begin: 0.1, end: 0);
+  }
+
+  Widget _buildUserBubble(_ChatMessage message) {
+    return Align(
+      alignment: Alignment.centerRight,
+      child: Container(
+        margin: const EdgeInsets.only(left: 48),
+        padding: const EdgeInsets.symmetric(horizontal: 17, vertical: 13),
+        decoration: const BoxDecoration(
+          color: AppColors.brandGreen,
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(20),
+            topRight: Radius.circular(20),
+            bottomLeft: Radius.circular(20),
+            bottomRight: Radius.circular(6),
+          ),
+        ),
+        child: Text(
+          message.text,
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+            color: Colors.white,
+            height: 1.45,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNevaBubble(_ChatMessage message) {
+    final speech = message.speech;
+    final actions = message.actions;
+    final places = message.places;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(top: 2),
+          child: NevaAvatar(34),
+        ),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 17, vertical: 14),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(6),
+                    topRight: Radius.circular(20),
+                    bottomLeft: Radius.circular(20),
+                    bottomRight: Radius.circular(20),
+                  ),
+                  boxShadow: nevaCardShadow,
+                ),
+                child: _NevaFormattedText(
+                  message.text,
+                  baseStyle: const TextStyle(fontSize: 15, color: nevaInk, height: 1.5),
+                ),
+              ),
+              if (speech != null && speech.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                _buildSpeakButton(message),
+              ],
+              if (actions != null && actions.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                _buildActionChips(actions),
+              ],
+              if (places != null && places.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                _NevaPlacesMap(
+                  places: places,
+                  userLat: _userLat,
+                  userLng: _userLng,
+                  onExpand: () => _openPlacesMap(message),
+                ),
+                const SizedBox(height: 10),
+                _buildPlacesList(places),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _buildSpeakButton(_ChatMessage message) {
     final speaking = identical(_speakingMessage, message);
-    final color = speaking ? AppColors.primary : Colors.black38;
+    const color = AppColors.brandGreen;
     return InkWell(
       onTap: () => speaking ? _stopSpeaking() : _speak(message),
       borderRadius: BorderRadius.circular(14),
@@ -1171,17 +1378,16 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
           children: [
             Icon(
               speaking ? Icons.stop_circle_rounded : Icons.volume_up_rounded,
-              size: 16,
+              size: 17,
               color: color,
             ),
             const SizedBox(width: 4),
             Text(
               speaking ? 'Stop' : 'Listen',
-              style: TextStyle(
-                fontSize: 11,
+              style: const TextStyle(
+                fontSize: 13,
                 fontWeight: FontWeight.w700,
                 color: color,
-                letterSpacing: 0.3,
               ),
             ),
           ],
@@ -1291,14 +1497,15 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
   Widget _buildTypingIndicator() {
     return Row(
       children: [
-        _buildNevaAvatar(32),
-        const SizedBox(width: 8),
+        const NevaAvatar(34),
+        const SizedBox(width: 9),
         Container(
           width: 60,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(24),
-            color: Colors.black.withValues(alpha: 0.04),
+            color: Colors.white,
+            boxShadow: nevaCardShadow,
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1308,8 +1515,8 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
                     height: 4,
                     margin: const EdgeInsets.symmetric(horizontal: 1.5),
                     decoration: const BoxDecoration(
-                       shape: BoxShape.circle,
-                      color: Colors.black26,
+                      shape: BoxShape.circle,
+                      color: AppColors.brandGreen,
                     ),
                   )
                   .animate(onPlay: (c) => c.repeat(reverse: true))
@@ -1362,389 +1569,101 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
 
   Widget _buildPlacesList(List<AttractionEntity> places) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: places.asMap().entries.map((entry) {
-        final pin = entry.key + 1;
-        final p = entry.value;
-        final distM = p.distanceM;
-        final distLabel = distM == null
-            ? ''
-            : (distM < 1000
-                  ? '${distM.round()} m'
-                  : '${(distM / 1000).toStringAsFixed(1)} km');
+      children: [
+        for (var i = 0; i < places.length; i++) _buildPlaceRow(i + 1, places[i]),
+      ],
+    );
+  }
 
-        return GestureDetector(
-          onTap: () => _openDirections(p),
-          child: Container(
-            margin: const EdgeInsets.only(bottom: 8),
+  Widget _buildPlaceRow(int pin, AttractionEntity place) {
+    final distM = place.distanceM;
+    final address = place.address ?? '';
+    final details = [
+      if (distM != null)
+        distM < 1000 ? '${distM.round()} m' : '${(distM / 1000).toStringAsFixed(1)} km',
+      if (address.isNotEmpty) address,
+    ].join(' · ');
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: nevaCardShadow,
+      ),
+      child: Material(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () => _openDirections(place),
+          child: Padding(
             padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.black.withValues(alpha: 0.05)),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.03),
-                  blurRadius: 8,
-                  offset: const Offset(0, 2),
-                ),
-              ],
-            ),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 // Matches the numbered pin on the map above.
-                _NevaPinBadge(pin, size: 22),
-                const SizedBox(width: 8),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    width: 44,
-                    height: 44,
-                    color: Colors.black.withValues(alpha: 0.05),
-                    child: p.photoUrls.isNotEmpty
-                        ? Image.network(
-                            p.photoUrls.first,
-                            fit: BoxFit.cover,
-                            errorBuilder: (context, error, stackTrace) => const Icon(
-                              Icons.place_rounded,
-                              color: Colors.black38,
-                              size: 22,
-                            ),
-                          )
-                        : const Icon(
-                            Icons.place_rounded,
-                            color: Colors.black38,
-                            size: 22,
-                          ),
-                  ),
-                ),
+                _NevaPinBadge(pin, size: 26),
                 const SizedBox(width: 10),
+                if (place.photoUrls.isNotEmpty) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.network(
+                      place.photoUrls.first,
+                      width: 44,
+                      height: 44,
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        p.name,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.black87,
-                        ),
+                        place.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: nevaInk,
+                        ),
                       ),
-                      const SizedBox(height: 3),
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.star_rounded,
-                            color: Colors.amber,
-                            size: 12,
-                          ),
-                          const SizedBox(width: 2),
-                          Text(
-                            p.rating.toStringAsFixed(1),
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.black54,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          if (distLabel.isNotEmpty) ...[
-                            const SizedBox(width: 8),
-                            Icon(
-                              Icons.straighten_rounded,
-                              color: Colors.black38,
-                              size: 11,
-                            ),
-                            const SizedBox(width: 2),
-                            Text(
-                              distLabel,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Colors.black54,
-                                fontWeight: FontWeight.w600,
+                      if (place.rating > 0 || details.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Row(
+                          children: [
+                            // Most answers come without a rating (it costs
+                            // extra to ask for): better none than "0.0".
+                            if (place.rating > 0) ...[
+                              const Icon(Icons.star_rounded, color: Colors.amber, size: 13),
+                              const SizedBox(width: 2),
+                              Text(
+                                '${place.rating.toStringAsFixed(1)}${details.isEmpty ? '' : ' · '}',
+                                style: const TextStyle(fontSize: 12.5, color: nevaGrey),
+                              ),
+                            ],
+                            Flexible(
+                              child: Text(
+                                details,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12.5, color: nevaGrey),
                               ),
                             ),
                           ],
-                        ],
-                      ),
-                      if ((p.address ?? '').isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          p.address!,
-                          style: const TextStyle(fontSize: 11, color: Colors.black45),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ],
                     ],
                   ),
                 ),
                 const SizedBox(width: 8),
-                // Says out loud what tapping the card already did.
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: Colors.black,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.directions_rounded, color: Colors.white, size: 13),
-                      SizedBox(width: 4),
-                      Text(
-                        'Directions',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                _buildGoButton(() => _openDirections(place)),
               ],
             ),
           ),
-        );
-      }).toList(),
-    );
-  }
-
-  Widget _buildQuickActions() {
-    final ctx = widget.placeContext;
-    if (ctx == null) return const SizedBox.shrink();
-
-    final name = ctx['name'] ?? 'Unknown Place';
-    final lat = ctx['latitude'];
-    final lng = ctx['longitude'];
-
-    final mapsUrl = (lat != null && lng != null)
-        ? 'https://www.google.com/maps/search/?api=1&query=$lat,$lng'
-        : 'https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent(name)}';
-
-    Widget circleActionButton({
-      Widget? child,
-      IconData? icon,
-      String? imagePath,
-      required Color color,
-      required int index,
-      required VoidCallback onTap,
-      bool fillImage = false,
-    }) {
-      return GestureDetector(
-            onTap: onTap,
-            child: Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: color,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.15),
-                    blurRadius: 8,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
-              child: Center(
-                child:
-                    child ??
-                    (imagePath != null
-                        ? (fillImage
-                              ? ClipRRect(
-                                  borderRadius: BorderRadius.circular(24),
-                                  child: Image.asset(
-                                    imagePath,
-                                    fit: BoxFit.cover,
-                                    width: 48,
-                                    height: 48,
-                                  ),
-                                )
-                              : Padding(
-                                  padding: const EdgeInsets.all(5),
-                                  child: ClipOval(
-                                    child: Image.asset(
-                                      imagePath,
-                                      fit: BoxFit.cover,
-                                      width: 34,
-                                      height: 34,
-                                    ),
-                                  ),
-                                ))
-                        : Icon(icon, color: Colors.white, size: 24)),
-              ),
-            ),
-          )
-          .animate(onPlay: (controller) => controller.repeat(reverse: true))
-          .moveY(
-            begin: -2,
-            end: 2,
-            duration: (1400 + (index * 200)).ms,
-            curve: Curves.easeInOut,
-          );
-    }
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          circleActionButton(
-            icon: Icons.explore_rounded,
-            color: const Color(0xFF00C6FF),
-            index: 0,
-            onTap: () async {
-              if (lat != null && lng != null) {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => SmartTourismMapPage(
-                      initialLat: lat.toDouble(),
-                      initialLng: lng.toDouble(),
-                      destinationName: name,
-                    ),
-                  ),
-                );
-              } else {
-                try {
-                  await launchUrl(
-                    Uri.parse(mapsUrl),
-                    mode: LaunchMode.externalApplication,
-                  );
-                } catch (_) {}
-              }
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNearbyChips() {
-    final placeName = (widget.placeContext?['name'] as String?) ?? 'here';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(
-            'NEAR $placeName'.toUpperCase(),
-            style: const TextStyle(
-              fontSize: 9,
-              fontWeight: FontWeight.w900,
-              color: Colors.black54,
-              letterSpacing: 1.2,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
         ),
-        const SizedBox(height: 6),
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            itemCount: _nearbyCategories.length,
-            separatorBuilder: (context, index) => const SizedBox(width: 8),
-            itemBuilder: (context, index) {
-              final cat = _nearbyCategories[index];
-              final id = cat['id'] as String;
-              final label = cat['label'] as String;
-              final icon = cat['icon'] as IconData;
-              final isActive = _activeCategoryChip == id && _isFetchingPlaces;
-
-              return GestureDetector(
-                onTap: _isFetchingPlaces
-                    ? null
-                    : () => _fetchNearbyForCategory(id, label),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 220),
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  decoration: BoxDecoration(
-                    color: Colors.black,
-                    borderRadius: BorderRadius.circular(22),
-                    boxShadow: isActive
-                        ? [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.2),
-                              blurRadius: 12,
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (isActive)
-                        const SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.5,
-                            color: Colors.white,
-                          ),
-                        )
-                      else
-                        Icon(icon, color: Colors.white, size: 13),
-                      const SizedBox(width: 8),
-                      Text(
-                        label.toUpperCase(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 1.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildQuickSuggestions() {
-    return SizedBox(
-      height: 44,
-      child: ListView.builder(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        scrollDirection: Axis.horizontal,
-        itemCount: _quickPrompts.length,
-        itemBuilder: (context, index) {
-          return GestureDetector(
-            onTap: () => _sendMessage(_quickPrompts[index]),
-            child: Container(
-              margin: const EdgeInsets.only(right: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(22),
-                color: Colors.black,
-              ),
-              child: Center(
-                child: Text(
-                  _quickPrompts[index].toUpperCase(),
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w900,
-                    color: Colors.white,
-                    letterSpacing: 1.5,
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
       ),
     );
   }
@@ -1754,34 +1673,22 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
       valueListenable: _controller,
       builder: (context, value, _) {
         final hasText = value.text.trim().isNotEmpty;
-        // An empty field turns the send button into the mic; while listening
-        // it is a red stop button.
-        final recording = !hasText && _isRecording;
+        // An empty field turns the send button into the mic.
         final canTalk = !hasText && !_voiceOff;
         final active = hasText || canTalk;
         final VoidCallback? onTap = hasText
             ? () => _sendMessage(_controller.text)
-            : recording
-                ? () => _finishRecording(manual: true)
-                : (canTalk && !_isTyping)
-                    ? _startRecording
-                    : null;
-        final IconData icon = hasText
-            ? Icons.arrow_upward_rounded
-            : recording
-                ? Icons.stop_rounded
-                : canTalk
-                    ? Icons.mic_rounded
-                    : Icons.arrow_upward_rounded;
+            : (canTalk && !_isTyping)
+                ? _startRecording
+                : null;
+        final IconData icon =
+            !hasText && canTalk ? Icons.mic_rounded : Icons.arrow_upward_rounded;
 
         return Container(
           decoration: BoxDecoration(
-            color: const Color(0xFFF3F4F6),
+            color: const Color(0xFFF5F7F7),
             borderRadius: BorderRadius.circular(28),
-            border: Border.all(
-              color: const Color(0xFFE5E7EB),
-              width: 1.0,
-            ),
+            border: Border.all(color: const Color(0xFFE4EAEA)),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
           child: Row(
@@ -1790,15 +1697,16 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
               Expanded(
                 child: TextField(
                   controller: _controller,
+                  focusNode: _inputFocus,
                   style: const TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w500,
                     color: Color(0xFF111827),
                   ),
-                  decoration: InputDecoration(
-                    hintText: recording ? 'Listening… tap stop when you\'re done' : 'Talk to Neva...',
+                  decoration: const InputDecoration(
+                    hintText: 'Ask Neva anything…',
                     hintStyle: TextStyle(
-                      color: recording ? const Color(0xFFEF4444) : const Color(0xFF9CA3AF),
+                      color: Color(0xFF9CA3AF),
                       fontSize: 15,
                       fontWeight: FontWeight.w400,
                     ),
@@ -1809,7 +1717,7 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
                     focusedBorder: InputBorder.none,
                     errorBorder: InputBorder.none,
                     disabledBorder: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+                    contentPadding: EdgeInsets.symmetric(vertical: 10, horizontal: 4),
                     isDense: true,
                   ),
                   textInputAction: TextInputAction.send,
@@ -1820,15 +1728,11 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
               AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
                 curve: Curves.easeInOut,
-                width: 40,
-                height: 40,
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: recording
-                      ? const Color(0xFFEF4444)
-                      : active
-                          ? const Color(0xFF111827)
-                          : const Color(0xFFE5E7EB),
+                  color: active ? AppColors.brandGreen : const Color(0xFFE5E7EB),
                   boxShadow: active
                       ? [
                           BoxShadow(
@@ -2077,7 +1981,7 @@ class _NevaFormattedText extends StatelessWidget {
             marker: '•',
             markerStyle: baseStyle.copyWith(
               fontWeight: FontWeight.w900,
-              color: AppColors.primary,
+              color: AppColors.brandGreen,
             ),
             content: bullet.group(1)!,
           ),
@@ -2092,7 +1996,7 @@ class _NevaFormattedText extends StatelessWidget {
             marker: '${number.group(1)}.',
             markerStyle: baseStyle.copyWith(
               fontWeight: FontWeight.w800,
-              color: AppColors.primary,
+              color: AppColors.brandGreen,
             ),
             content: number.group(2)!,
           ),
@@ -2153,7 +2057,7 @@ class _NevaPinBadge extends StatelessWidget {
       height: size,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: AppColors.primary,
+        color: AppColors.brandGreen,
         shape: BoxShape.circle,
         border: Border.all(color: Colors.white, width: 2),
         boxShadow: [

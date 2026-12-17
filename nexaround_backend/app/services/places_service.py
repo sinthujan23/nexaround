@@ -986,7 +986,7 @@ async def search(
         resolved_type = google_places_client.resolve_nearby_term(query)
         if resolved_type:
             typed_radius = int(radius_m) if radius_m else 2000
-            typed_key = f"places:search:type:{resolved_type}:{snap_lat}:{snap_lng}:{typed_radius}"
+            typed_key = f"places:search:near:{resolved_type}:{snap_lat}:{snap_lng}:{typed_radius}"
 
             cached = await place_cache_service.get_cached(typed_key)
             if cached is not None:
@@ -1011,6 +1011,8 @@ async def search(
                     google_places_client.to_place_dict(p, latitude, longitude, None, _photo_url)
                     for p in raw_typed
                 ]
+                for p, raw_place in zip(place_dicts, raw_typed):
+                    p["address"] = raw_place.get("formattedAddress") or ""
                 place_dicts.sort(key=lambda p: p.get("distance_m") or 0)
                 await place_cache_service.set_cached(typed_key, place_dicts)
                 return PlacesNearbyResponse(
@@ -1024,6 +1026,10 @@ async def search(
 
     clean_query = query.strip().lower().replace(" ", "_")
     key = f"places:search:{snap_lat}:{snap_lng}:{clean_query}"
+    if near_me:
+        # Its own answer: a search by name may hold one match 40 km away, and
+        # a wider "near me" search must not read the narrow one's answer.
+        key = f"places:search:near:{snap_lat}:{snap_lng}:{int(radius_m or 0)}:{clean_query}"
 
     # 1. Check Redis Cache
     cached = await place_cache_service.get_cached(key)
@@ -1039,39 +1045,44 @@ async def search(
         )
 
     # 2. Check local PostgreSQL database first (saves Google API calls)
-    async with async_session() as session:
-        repo = AttractionRepository(session)
-        try:
-            db_results = await repo.search_by_name(
-                name=query.strip(),
-                latitude=latitude,
-                longitude=longitude,
-                radius_m=50000.0,
-                limit=20,
-            )
-            # One match is enough. This used to require two, which meant an
-            # exact hit on a single known place — the case the local table is
-            # best at — fell through to Google Text Search at $32/1000. Named
-            # lookups like "Kinniya Base Hospital" exist in attractions and were
-            # being re-bought on every request.
-            if len(db_results) >= 1:
-                place_dicts = [
-                    attraction_to_place_dict(attr, dist)
-                    for attr, dist in db_results
-                ]
-                place_dicts.sort(key=lambda p: p.get("distance_m") or 0)
-                await place_cache_service.set_cached(key, place_dicts)
-                async with telemetry.track(
-                    "internal", "place_search", cache_key=key
-                ) as t:
-                    t.hit("database")
-                return PlacesNearbyResponse(
-                    places=await _visible_responses(place_dicts),
-                    cached=False,
-                    source="database",
+    #
+    # Not for "near me": there the words are a kind of place, and this matches
+    # names. Three places called "… playground" 11 km away stood in for the
+    # ones within 1 km of Downtown Dubai, so Neva said there were none.
+    if not near_me:
+        async with async_session() as session:
+            repo = AttractionRepository(session)
+            try:
+                db_results = await repo.search_by_name(
+                    name=query.strip(),
+                    latitude=latitude,
+                    longitude=longitude,
+                    radius_m=50000.0,
+                    limit=20,
                 )
-        except Exception as e:
-            print(f"⚠️ DB search error in places_service.search: {e}")
+                # One match is enough. This used to require two, which meant an
+                # exact hit on a single known place — the case the local table is
+                # best at — fell through to Google Text Search at $32/1000. Named
+                # lookups like "Kinniya Base Hospital" exist in attractions and were
+                # being re-bought on every request.
+                if len(db_results) >= 1:
+                    place_dicts = [
+                        attraction_to_place_dict(attr, dist)
+                        for attr, dist in db_results
+                    ]
+                    place_dicts.sort(key=lambda p: p.get("distance_m") or 0)
+                    await place_cache_service.set_cached(key, place_dicts)
+                    async with telemetry.track(
+                        "internal", "place_search", cache_key=key
+                    ) as t:
+                        t.hit("database")
+                    return PlacesNearbyResponse(
+                        places=await _visible_responses(place_dicts),
+                        cached=False,
+                        source="database",
+                    )
+            except Exception as e:
+                print(f"⚠️ DB search error in places_service.search: {e}")
 
     # 3. Fallback to Google Text Search (New) on cache/DB miss
     raw = await google_places_client.text_search(

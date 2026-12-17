@@ -48,6 +48,10 @@ from app.api.v1.legal import (
 from app.api.v1.fx import admin_router as fx_admin_router, router as fx_router
 from app.api.v1.billing import admin_router as billing_admin_router, router as billing_router
 from app.api.v1.nearbuzz import admin_router as nearbuzz_admin_router, router as nearbuzz_router
+from app.api.v1.neva_questions import (
+    admin_router as neva_questions_admin_router,
+    router as neva_questions_router,
+)
 
 api_router = APIRouter(prefix="/api/v1")
 
@@ -96,6 +100,8 @@ api_router.include_router(billing_router)
 api_router.include_router(billing_admin_router)
 api_router.include_router(nearbuzz_router)
 api_router.include_router(nearbuzz_admin_router)
+api_router.include_router(neva_questions_router)
+api_router.include_router(neva_questions_admin_router)
 api_router.include_router(analytics_router)
 api_router.include_router(ar_router, prefix="/ar", tags=["AR"])
 

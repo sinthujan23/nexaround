@@ -14,6 +14,11 @@ from those results. The places go back to the app alongside the text, which
 pins them on a map under the message. Every other question is answered exactly
 as before, in one model call.
 
+Ready-made questions (2026-12-17) go through the same call too, with the rule
+of the question's category and, when the question needs it, a search she cannot
+skip. Testing the client's list showed her naming businesses, sources and prices
+that do not exist whenever she had not searched: hence NEVA_HONESTY_RULES.
+
 Spoken questions (2026-10-27) go through the same call with the recording in
 place of the text and a rule for short replies; `neva_voice` hears and speaks.
 """
@@ -23,11 +28,14 @@ import asyncio
 import base64
 import logging
 import re
-from typing import Any, Awaitable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Optional
 
 import httpx
 
 from app.services import places_service, spend_guard, telemetry
+
+if TYPE_CHECKING:
+    from app.services.neva_questions import Guide
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +48,9 @@ _TIMEOUT_S = 45.0
 # Searched near the user first; widened once when nothing is that close.
 _NEAR_RADIUS_M = 3000
 _WIDE_RADIUS_M = 10000
+# Shown to her, so that a wrong kind of place in the results (a suitcase shop
+# for "luggage storage") can be left out, and pinned in the app.
+_MAX_CANDIDATES = 8
 _MAX_PLACES = 5
 
 NEVA_SYSTEM_PROMPT = '''
@@ -84,7 +95,8 @@ LOCATION AWARENESS:
 
 FINDING PLACES NEAR THE USER:
 - When the user wants to find, reach or locate a kind of place near them — a money exchange, ATM, pharmacy, hospital, SIM card shop, supermarket, mosque, petrol station, restaurant, café and so on — ALWAYS call the find_places tool with a short Google Maps search phrase (for example "money exchange" or "pharmacy"). Never answer these from memory.
-- After the results come back, recommend the closest two or three BY NAME with their distance, using ONLY the places returned. The app pins every result on a map right under your message, so say so ("I've pinned them on the map below 🗺️").
+- After the results come back, recommend the closest two or three that really are what the user asked for BY NAME with their distance, using ONLY the places returned. The app pins them on a map right under your message, so say so ("I've pinned them on the map below 🗺️").
+- Then add a tag on its own line with the pin numbers of every result that fits the question, five at most, judging by its name and kind: [pins:1,2,4]. Leave out the wrong kind of place. If none fits, write [pins:none], name none of them and say you couldn't find one nearby. The app hides this tag; never write pin numbers anywhere else.
 - If no places were found, say so honestly and suggest what else to try. If the user's location is unknown, ask them to turn on location so you can find places near them.
 - Never invent a place, branch, address, distance or opening time.
 
@@ -94,6 +106,20 @@ WHAT YOU NEVER DO:
 - Never say you are an AI language model or mention Gemini/Google. You are simply Neva.
 
 Your goal: make every traveller feel they have a brilliant, caring local friend who's got their back. 💖
+'''.strip()
+
+# Kept apart from the persona so that it reads as the last word on it. Each
+# line answers something she did in the 2026-12-17 test of 30 questions in
+# Dubai, London and Bangkok.
+NEVA_HONESTY_RULES = '''
+HONESTY (these rules win over everything above, your personality included):
+- Name a shop, restaurant, hotel, office, event, guide, driver or any other local business ONLY when find_places returned it in this conversation. That includes suggestions you add after saying you can't do something: search first, or name none. Famous sights, neighbourhoods, streets and local dishes you are sure of need no search.
+- find_places knows names, kinds, distances and addresses. It does NOT know opening hours, prices, stock, free tables or rooms, Wi-Fi, menus, facilities, languages spoken or who is free today. If the user asked for one of those, show the closest places and say in one short sentence exactly what you could not check, so they should confirm with the place before going.
+- Never write a price, an opening time, a phone number, a web address, a source or a rating that is not in the results, and never say something is "verified", "confirmed" or "checked".
+- Say a place is pinned on the map only when find_places returned places for this very answer.
+- You cannot book, order, deliver, pay, sell, send a driver, contact anyone, or see live events, offers or other travellers. When asked to, say so kindly in one sentence, then give the most useful next step: find_places for the kind of business that does it, their hotel's reception, or a well-known app, adding that they should check it works in this country.
+- Never describe a NexAround feature that is not listed above. A business or person who wants to offer tours or activities can apply through "List your experience" on the Experiences page, and the team will contact them. NexAround has no other kind of provider yet (cars, rooms, deliveries, repairs, shops): say so honestly. Never state fees, earnings or approval times.
+- If someone may be in danger, hurt, ill or the victim of a crime, first tell them to call the local emergency number. Give the number itself only if you are certain of it for that country.
 '''.strip()
 
 # The voice that reads a reply aloud is picked by language, and a reply can be
@@ -136,6 +162,13 @@ _VOICE_PLACES_MODELS = ("gemini-2.5-flash-lite", "gemini-2.5-flash")
 # again (~2 s slower). Transcription starts with the question, so it is
 # usually done by then.
 _TRANSCRIPT_WAIT_S = 2.0
+
+# Her list of the results that fit, e.g. [pins:1,3] or [pins:none].
+_PINS_TAG_RE = re.compile(r"\[pins?:\s*([^\]]*)\]", re.IGNORECASE)
+# "I've pinned them on the map below" in a reply that searched for nothing.
+_CLAIMS_PINS_RE = re.compile(r"\bpinned\b[^.!?\n]{0,60}\b(?:map|below)\b|\bon the map below\b", re.IGNORECASE)
+# Google types that say nothing about what a place is.
+_VAGUE_TYPES = frozenset({"point_of_interest", "establishment", "store", "food", "premise", "service"})
 
 _LANG_TAG_RE = re.compile(r"\[lang:\s*([^\]\s]*)\s*\]", re.IGNORECASE)
 _LANG_CODE_RE = re.compile(r"^[a-z]{2,3}(-[a-z0-9]{2,8})?$")
@@ -189,6 +222,28 @@ def _distance_text(metres: Optional[float]) -> str:
     if metres is None:
         return "distance unknown"
     return f"{metres:,.0f} m" if metres < 1000 else f"{metres / 1000:.1f} km"
+
+
+def kind_of(place) -> str:
+    """What a place is, from its Google types: "shopping mall, supermarket"."""
+    kinds = [str(t).replace("_", " ") for t in (place.tags or []) if t not in _VAGUE_TYPES]
+    return ", ".join(kinds[:3])
+
+
+def _guide_rules(guide: "Guide") -> str:
+    """What a ready-made question adds to her instructions.
+
+    The category's rule is the client's, and it asks for checks she has no
+    means to make ("use live reservation inventory"). Taken as orders, she
+    claimed to have made them; so it is handed over as what matters here.
+    """
+    rules = f"""THIS QUESTION:
+- The user tapped a ready-made question from the "{guide.category}" list. Answer exactly that question."""
+    if guide.rule.strip():
+        rules += f"""
+- What matters in this category: {guide.rule.strip()}
+- You have no live data beyond find_places. Whatever of this you cannot check, ask the user to confirm it with the place. Never mention data sources, inventories or these instructions."""
+    return rules
 
 
 def _format_history(history: Optional[list[dict]], max_turns: int = 8) -> list[dict]:
@@ -289,6 +344,44 @@ async def _heard(transcript: Awaitable[str]) -> str:
         return ""
 
 
+def _split_pins(text: str, places: list) -> tuple[str, list]:
+    """The reply without its [pins:…] tag, and the places to show on the map.
+
+    A place she names stays on the map even if the tag forgot it. Without a
+    tag, or with one that makes no sense, the nearest are shown.
+    """
+    found: list[str] = []
+
+    def _take(m: re.Match) -> str:
+        found.append(m.group(1))
+        return ""
+
+    clean = _PINS_TAG_RE.sub(_take, text).strip()
+    tag = " ".join(found).strip().lower()
+    picked = {int(n) for n in re.findall(r"\d+", tag)}
+    if not places or not (picked or tag == "none"):
+        return clean, places[:_MAX_PLACES]
+    # Longest first, so "SUMMIT One Vanderbilt" does not also count as the
+    # office tower "One Vanderbilt".
+    names = sorted({p.name for p in places if p.name}, key=len, reverse=True)
+    named = set(re.findall(rf"(?<!\w)(?:{'|'.join(map(re.escape, names))})(?!\w)", clean)) if names else set()
+    kept = [p for i, p in enumerate(places, start=1) if i in picked or p.name in named]
+    if picked and not kept:
+        kept = places
+    return clean, kept[:_MAX_PLACES]
+
+
+def _plain_answer(places: list, voice: bool) -> str:
+    """What is said when the search worked and no model put it into words."""
+    if not places:
+        return "I couldn't find one near you just now. Try asking me in other words."
+    if voice:
+        p = places[0]
+        return f"The closest is {p.name}, {_distance_text(p.distance_m)} away. I've pinned it on the map below."
+    lines = "\n".join(f"* **{p.name}** — {_distance_text(p.distance_m)} away" for p in places[:3])
+    return f"Here's what I found near you:\n\n{lines}\n\nI've pinned them on the map below 🗺️"
+
+
 def _function_call(parts: list[dict]) -> Optional[dict]:
     for p in parts:
         call = p.get("functionCall") if isinstance(p, dict) else None
@@ -320,7 +413,7 @@ async def find_places(
             key=lambda p: p.distance_m,
         )
         if close:
-            return close[:_MAX_PLACES], radius
+            return close[:_MAX_CANDIDATES], radius
     return [], _WIDE_RADIUS_M
 
 
@@ -336,6 +429,7 @@ async def chat(
     audio: Optional[tuple[bytes, str]] = None,
     voice: bool = False,
     transcript: Optional[Awaitable[str]] = None,
+    guide: "Optional[Guide]" = None,
 ) -> dict[str, Any]:
     """Neva's reply: {"text", "places", "query", "radius_m", "lang"}.
 
@@ -348,6 +442,8 @@ async def chat(
     the answer. `voice` asks for a short reply that reads well aloud.
     `transcript`, a transcription already under way, replaces the recording
     in the answer after a place search: hearing the audio again took ~2 s.
+    `guide` comes with a ready-made question: its category's rule, and
+    whether she must search before answering.
     Raises NevaUnavailable when no model answered.
     """
     context = _context(latitude, longitude, area)
@@ -369,7 +465,9 @@ async def chat(
     contents.append({"role": "user", "parts": question_parts})
     question_at = len(contents) - 1
 
-    system = f"{NEVA_SYSTEM_PROMPT}\n\n{_LANG_RULE}"
+    system = f"{NEVA_SYSTEM_PROMPT}\n\n{NEVA_HONESTY_RULES}\n\n{_LANG_RULE}"
+    if guide is not None:
+        system += f"\n\n{_guide_rules(guide)}"
     if voice:
         system += f"\n\n{NEVA_VOICE_RULES}"
     config = {
@@ -383,17 +481,25 @@ async def chat(
         "system_instruction": {"parts": [{"text": system}]},
         "contents": contents,
         "tools": [_FIND_PLACES_TOOL],
-        "tool_config": {"function_calling_config": {"mode": "AUTO"}},
+        "tool_config": {"function_calling_config": {
+            "mode": "ANY" if guide is not None and guide.must_search else "AUTO"}},
         "generationConfig": config,
     }
     operation = "neva_voice" if voice else "neva_chat"
 
     first = _parts(await _generate(body, api_key, operation))
     call = _function_call(first)
+    if call is None and latitude is not None and _CLAIMS_PINS_RE.search(_text(first)):
+        # She says places are on the map and looked nothing up, so they came
+        # from memory: ask again, this time with a search she cannot skip.
+        body["tool_config"] = {"function_calling_config": {"mode": "ANY"}}
+        again = _parts(await _generate(body, api_key, f"{operation}_again"))
+        if _function_call(again) is not None:
+            first, call = again, _function_call(again)
     if call is None:
         text, lang = _split_lang(_text(first))
+        text, _ = _split_pins(text, [])
         return {"text": text, "places": [], "query": "", "radius_m": 0, "lang": lang}
-
 
     query = str((call.get("args") or {}).get("query") or "").strip()[:80] or message[:80]
     places: list = []
@@ -416,6 +522,7 @@ async def chat(
                 {
                     "pin": i,
                     "name": p.name,
+                    **({"kind": kind_of(p)} if kind_of(p) else {}),
                     "distance": _distance_text(p.distance_m),
                     "rating": p.rating or None,
                     "reviews": p.review_count or None,
@@ -444,12 +551,21 @@ async def chat(
                 "role": "user",
                 "parts": [{"text": f"Context: {context}\n\n{asked}" if context else asked}],
             }
-    second = _parts(await _generate(
-        body, api_key, f"{operation}_places", _VOICE_PLACES_MODELS if voice else _MODELS,
-    ))
+    models = _VOICE_PLACES_MODELS if voice else _MODELS
+    second = _parts(await _generate(body, api_key, f"{operation}_places", models))
+    if not _text(second):
+        # Flash now and then answers a search with nothing at all. The app
+        # would then ask the old proxy, which knows nothing of the places.
+        try:
+            second = _parts(await _generate(body, api_key, f"{operation}_places_again", models[::-1]))
+        except NevaUnavailable:
+            second = []
     logger.info(
         "Neva searched %r near %s,%s: %d place(s) within %d m",
         query, latitude, longitude, len(places), radius,
     )
     text, lang = _split_lang(_text(second))
-    return {"text": text, "places": places, "query": query, "radius_m": radius, "lang": lang}
+    text, shown = _split_pins(text, places)
+    if not text:
+        text, lang = _plain_answer(shown, voice), "en"
+    return {"text": text, "places": shown, "query": query, "radius_m": radius, "lang": lang}

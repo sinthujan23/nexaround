@@ -58,6 +58,8 @@ _SKIPPED_ROUTES = frozenset({
     "/api/v1/partner/activity/seen",
     # The panel's phone preview while a package is typed: saves nothing.
     "/api/v1/admin/experiences/vendors/{vendor_id}/packages/preview",
+    # Asks Neva a question to look at her answer: saves nothing.
+    "/api/v1/admin/neva-questions/{question_id}/test",
     # Revoking a device is recorded by hand, with the device named.
     "/api/v1/admin/sessions/{session_id}/revoke",
     "/api/v1/partner/sessions/{session_id}/revoke",
@@ -85,6 +87,9 @@ _SUMMARIES = {
     ("PATCH", "/api/v1/admin/survey/rounds/{round_id}"): "Changed a quarterly survey (dates, options, open or closed)",
     ("DELETE", "/api/v1/admin/survey/rounds/{round_id}"): "Deleted a quarterly survey with no answers",
     ("POST", "/api/v1/admin/support-mail/folders/{folder}/{uid}/move"): "Moved a support@ email (Delete, Not spam or back to Inbox)",
+    ("POST", "/api/v1/admin/neva-questions"): "Added a ready-made Neva question",
+    ("PATCH", "/api/v1/admin/neva-questions/{question_id}"): "Changed a ready-made Neva question",
+    ("PATCH", "/api/v1/admin/neva-questions/categories/{category_id}"): "Changed a Neva question category",
     ("POST", "/api/v1/admin/engagement/announcements"): "Sent an announcement to explorers",
     ("DELETE", "/api/v1/admin/experiences/logins/{login_id}"): "Deleted a partner login",
     ("PATCH", "/api/v1/admin/experiences/logins/{login_id}"): "Changed a partner login",

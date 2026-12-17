@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:nexaround_app/core/constants/api_constants.dart';
 import 'package:nexaround_app/core/network/api_client.dart';
@@ -80,6 +81,91 @@ class NevaVoiceOutcome {
   const NevaVoiceOutcome.failed(NevaVoiceFailure this.failure) : reply = null;
 }
 
+/// A ready-made question the traveller taps instead of typing.
+class NevaQuestion {
+  final int id;
+  final String text;
+
+  const NevaQuestion({required this.id, required this.text});
+}
+
+/// One group of questions, e.g. "Food": a button above the typing box.
+class NevaQuestionCategory {
+  final int id;
+
+  /// The full name, e.g. "Food, restaurants and dining".
+  final String name;
+
+  /// The button's text, e.g. "Food".
+  final String shortName;
+
+  /// Which icon the button shows; unknown keys get a general one.
+  final String icon;
+  final List<NevaQuestion> questions;
+
+  const NevaQuestionCategory({
+    required this.id,
+    required this.name,
+    required this.shortName,
+    required this.icon,
+    required this.questions,
+  });
+}
+
+/// The questions that are switched on in the admin panel.
+class NevaQuestions {
+  final List<NevaQuestionCategory> categories;
+
+  /// The most tapped ones; empty until enough questions were ever tapped.
+  final List<NevaQuestion> popular;
+
+  const NevaQuestions({this.categories = const [], this.popular = const []});
+
+  bool get isEmpty => categories.isEmpty;
+
+  factory NevaQuestions.fromJson(Map json) {
+    final categories = <NevaQuestionCategory>[];
+    final byId = <int, NevaQuestion>{};
+    for (final raw in (json['categories'] as List?) ?? const []) {
+      if (raw is! Map || raw['id'] is! int) continue;
+      final questions = <NevaQuestion>[];
+      for (final q in (raw['questions'] as List?) ?? const []) {
+        if (q is! Map || q['id'] is! int) continue;
+        final text = (q['text'] ?? '').toString().trim();
+        if (text.isEmpty) continue;
+        final question = NevaQuestion(id: q['id'] as int, text: text);
+        questions.add(question);
+        byId[question.id] = question;
+      }
+      final name = (raw['name'] ?? '').toString().trim();
+      if (name.isEmpty || questions.isEmpty) continue;
+      final short = (raw['short_name'] ?? '').toString().trim();
+      categories.add(NevaQuestionCategory(
+        id: raw['id'] as int,
+        name: name,
+        // Without a short name: "Food, restaurants and dining" -> "Food".
+        shortName: short.isNotEmpty ? short : name.split(RegExp(r',| and ')).first.trim(),
+        icon: (raw['icon'] ?? '').toString(),
+        questions: questions,
+      ));
+    }
+    final popular = <NevaQuestion>[];
+    for (final p in (json['popular'] as List?) ?? const []) {
+      final question = p is Map ? byId[p['id']] : null;
+      if (question != null) popular.add(question);
+    }
+    return NevaQuestions(categories: categories, popular: popular);
+  }
+
+  /// The category [question] belongs to.
+  NevaQuestionCategory? categoryOf(NevaQuestion question) {
+    for (final c in categories) {
+      if (c.questions.any((q) => q.id == question.id)) return c;
+    }
+    return null;
+  }
+}
+
 /// Neva through `POST /api/v1/neva/chat`, which can search Google Maps near
 /// the user and answer from what it finds (client request, 2026-10-01: "respond
 /// with map integrated when asking help for location").
@@ -97,8 +183,47 @@ class NevaService {
     sendTimeout: const Duration(seconds: 30),
   );
 
+  static const _questionsFresh = Duration(minutes: 10);
+  static NevaQuestions? _questions;
+  static DateTime? _questionsAt;
+
+  /// The ready-made questions as last seen on this device, so they show at
+  /// once and without internet.
+  static NevaQuestions get savedQuestions {
+    if (_questions == null) {
+      try {
+        final raw = Hive.box('neva_chat_box').get('questions');
+        if (raw is String) _questions = NevaQuestions.fromJson(jsonDecode(raw) as Map);
+      } catch (e) {
+        debugPrint('Saved Neva questions not read: $e');
+      }
+    }
+    return _questions ?? const NevaQuestions();
+  }
+
+  /// The ready-made questions, asked from the backend at most every ten
+  /// minutes; [savedQuestions] when it cannot be reached.
+  static Future<NevaQuestions> questions() async {
+    final at = _questionsAt;
+    if (at != null && DateTime.now().difference(at) < _questionsFresh) return savedQuestions;
+    try {
+      final response = await ApiClient.instance.get('${ApiConstants.apiVersion}/neva/questions');
+      final data = response.data;
+      if (response.statusCode != 200 || data is! Map) return savedQuestions;
+      _questions = NevaQuestions.fromJson(data);
+      _questionsAt = DateTime.now();
+      await Hive.box('neva_chat_box').put('questions', jsonEncode(data));
+    } catch (e) {
+      debugPrint('Neva questions not loaded: $e');
+    }
+    return savedQuestions;
+  }
+
+  /// [questionId] is the ready-made question that was tapped, if any: the
+  /// backend adds the rules for that kind of question.
   static Future<NevaReply?> chat({
     required String message,
+    int? questionId,
     double? latitude,
     double? longitude,
     String? area,
@@ -109,6 +234,7 @@ class NevaService {
         '${ApiConstants.apiVersion}/neva/chat',
         data: {
           'message': message,
+          if (questionId != null) 'question_id': questionId,
           if (latitude != null && longitude != null) 'latitude': latitude,
           if (latitude != null && longitude != null) 'longitude': longitude,
           if (area != null && area.isNotEmpty && area != 'Nearby') 'area': area,
