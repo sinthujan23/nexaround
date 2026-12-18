@@ -986,7 +986,10 @@ async def search(
         resolved_type = google_places_client.resolve_nearby_term(query)
         if resolved_type:
             typed_radius = int(radius_m) if radius_m else 2000
-            typed_key = f"places:search:near:{resolved_type}:{snap_lat}:{snap_lng}:{typed_radius}"
+            # Its own key: answers saved before the main-type rule hold clinics.
+            kind = (f"{resolved_type}:main" if resolved_type in google_places_client.MAIN_TYPES
+                    else resolved_type)
+            typed_key = f"places:search:near:{kind}:{snap_lat}:{snap_lng}:{typed_radius}"
 
             cached = await place_cache_service.get_cached(typed_key)
             if cached is not None:
@@ -1114,6 +1117,78 @@ async def search(
         cached=False,
         source="google",
     )
+
+
+# Fewer reviews than this and a place is left out of "open now" and "well
+# rated" answers. At 5 am in Central London, the "pharmacies" Google said were
+# open were listings with 0-4 reviews selling peptides and sleeping pills
+# online, and an online-only pharmacy "open 24 hours" with 11; the first
+# 24-hour shop had 73 (2026-12-18).
+_MIN_REVIEWS = 20
+# "Open now" is true only for a while; ratings and hours change slowly.
+_OPEN_NOW_TTL_S = 15 * 60
+_DETAILED_TTL_S = 3 * 24 * 60 * 60
+_LOCATE_TTL_S = 30 * 24 * 60 * 60
+
+
+async def search_detailed(
+    *,
+    query: str,
+    latitude: float,
+    longitude: float,
+    radius_m: float,
+    open_now: bool = False,
+    min_rating: Optional[float] = None,
+    cheap: bool = False,
+) -> PlacesNearbyResponse:
+    """A "near me" search with Google's filters (open now, rated at least
+    `min_rating`, low or mid price), nearest first. Each place keeps its
+    rating, review count and `opening_hours` ({"weekday_text", "utc_offset_min",
+    and "open_now" when that was asked}). Not saved to our places: these
+    searches are few, and an hour's "open now" says nothing for later."""
+    clean_query = query.strip().lower().replace(" ", "_")
+    flags = f"o{int(open_now)}r{min_rating or 0}c{int(cheap)}"
+    key = (f"places:search:detail:{place_cache_service._snap(latitude)}:"
+           f"{place_cache_service._snap(longitude)}:{int(radius_m)}:{clean_query}:{flags}")
+    cached = await place_cache_service.get_cached(key)
+    if cached is not None:
+        async with telemetry.track("internal", "place_search_detailed", cache_key=key) as t:
+            t.hit("redis")
+        return PlacesNearbyResponse(places=await _visible_responses(cached), cached=True, source="cache")
+
+    raw = await google_places_client.text_search_detailed(
+        query=query, latitude=latitude, longitude=longitude, radius_m=radius_m,
+        open_now=open_now, min_rating=min_rating, cheap=cheap,
+    )
+    place_dicts = []
+    for r in raw:
+        p = google_places_client.to_place_dict(r, latitude, longitude, None, _photo_url)
+        if (open_now or min_rating) and p["review_count"] < _MIN_REVIEWS:
+            continue
+        p["address"] = r.get("formattedAddress") or ""
+        hours = (r.get("regularOpeningHours") or {}).get("weekdayDescriptions") or []
+        p["opening_hours"] = {"weekday_text": hours}
+        if r.get("utcOffsetMinutes") is not None:
+            p["opening_hours"]["utc_offset_min"] = r["utcOffsetMinutes"]
+        if open_now:
+            p["opening_hours"]["open_now"] = True
+        place_dicts.append(p)
+    place_dicts.sort(key=lambda p: p.get("distance_m") or 0)
+    await place_cache_service.set_cached(key, place_dicts, ttl=_OPEN_NOW_TTL_S if open_now else _DETAILED_TTL_S)
+    return PlacesNearbyResponse(places=await _visible_responses(place_dicts), cached=False, source="google")
+
+
+async def locate(query: str, latitude: float, longitude: float) -> Optional[dict]:
+    """Where a named place near the user is ({"name", "latitude", "longitude"}),
+    or None. Kept 30 days: an airport does not move."""
+    key = (f"places:locate:{place_cache_service._snap(latitude)}:"
+           f"{place_cache_service._snap(longitude)}:{' '.join(query.lower().split())}")
+    cached = await place_cache_service.get_raw(key)
+    if cached is not None:
+        return json.loads(cached) or None
+    found = await google_places_client.locate(query=query, latitude=latitude, longitude=longitude)
+    await place_cache_service.set_raw(key, json.dumps(found or {}), ttl=_LOCATE_TTL_S if found else 24 * 3600)
+    return found
 
 
 async def _save_search_results_bg(place_dicts: list[dict], latitude: float, longitude: float):

@@ -307,6 +307,7 @@ NEARBY_TERM_TYPES: dict[str, str] = {
     # Medical
     "pharmacy": "pharmacy", "pharmacies": "pharmacy", "chemist": "pharmacy", "drugstore": "pharmacy",
     "hospital": "hospital", "hospitals": "hospital",
+    "emergency hospital": "hospital", "hospital emergency": "hospital", "emergency room": "hospital",
     "clinic": "medical_clinic", "clinics": "medical_clinic", "medical clinic": "medical_clinic",
     "dentist": "dentist", "dental clinic": "dental_clinic",
     "doctor": "doctor", "doctors": "doctor",
@@ -337,6 +338,14 @@ NEARBY_TERM_TYPES: dict[str, str] = {
     "casino": "casino",
     "gym": "gym", "gyms": "gym", "fitness center": "gym", "fitness centre": "gym",
     "spa": "spa",
+    "yoga": "yoga_studio", "yoga studio": "yoga_studio", "yoga studios": "yoga_studio",
+    "yoga class": "yoga_studio", "yoga classes": "yoga_studio",
+    "yoga centre": "yoga_studio", "yoga center": "yoga_studio",
+    "tourist information": "tourist_information_center", "tourist info": "tourist_information_center",
+    "tourist information centre": "tourist_information_center",
+    "tourist information center": "tourist_information_center",
+    "tourist office": "tourist_information_center",
+    "visitor centre": "tourist_information_center", "visitor center": "tourist_information_center",
     "golf course": "golf_course", "golf": "golf_course",
     # Worship
     "church": "church", "churches": "church",
@@ -369,12 +378,27 @@ NEARBY_TERM_TYPES: dict[str, str] = {
 # nearest doors would bury the good ones.
 NEAREST_FIRST_TYPES = frozenset({
     "atm", "bank", "gas_station", "parking", "car_wash", "car_repair",
-    "supermarket", "convenience_store", "pharmacy", "hospital", "medical_clinic",
+    "supermarket", "convenience_store", "pharmacy", "medical_clinic",
     "dentist", "dental_clinic", "doctor", "physiotherapist", "veterinary_care",
     "bus_station", "train_station", "subway_station", "light_rail_station", "taxi_stand",
     "church", "mosque", "hindu_temple", "synagogue", "buddhist_temple",
     "post_office", "police", "fire_station", "library", "laundry",
 })
+
+
+# Types Google also gives to places that are something else. It lists
+# "hospital" on nearly every clinic, lab and dentist, and even asked for main
+# type "hospital" it returns "medical_center" ones. Near Asoke, Bangkok, the 7
+# nearest were clinics, and Neva sent a traveller asking for the nearest
+# hospital to two of them (2026-12-17). So these are asked for by main type,
+# best known first (the caller sorts by distance), and a place is kept only
+# when its main type is one of these. Bangkok, London, Nairobi and São Paulo
+# then gave real hospitals (2026-12-18). "Tourist information" is on luggage
+# services, tour agencies and a convenience store there too.
+MAIN_TYPES = {
+    "hospital": ("hospital", "general_hospital"),
+    "tourist_information_center": ("tourist_information_center", "visitor_center"),
+}
 
 
 def resolve_nearby_term(term: str) -> Optional[str]:
@@ -618,6 +642,113 @@ async def text_search(
     return data.get("places", [])
 
 
+# Neva's searches for places open now, well rated or cheap (step 4 of the
+# ready-made questions, 2026-12-18). The filters are free; rating, review count
+# and hours bill the search as Text Search Enterprise ($10.50/1000 after 7,000
+# free a month) instead of Pro ($9.60/1000 after 35,000), so only these ask.
+_DETAILED_MASK = (
+    "places.id,places.displayName,places.location,places.types,places.formattedAddress,"
+    "places.photos,places.rating,places.userRatingCount,places.currentOpeningHours.openNow,"
+    "places.regularOpeningHours.weekdayDescriptions,places.utcOffsetMinutes"
+)
+_LOW_PRICES = ["PRICE_LEVEL_INEXPENSIVE", "PRICE_LEVEL_MODERATE"]
+
+
+async def text_search_detailed(
+    *,
+    query: str,
+    latitude: float,
+    longitude: float,
+    radius_m: float,
+    open_now: bool = False,
+    min_rating: Optional[float] = None,
+    cheap: bool = False,
+) -> list[dict]:
+    """Text Search (New) with Google's own filters, and each place's rating,
+    review count and opening hours. Raw places, unfiltered."""
+    async with async_session() as db:
+        google_maps_key = await SettingsService(db).get_setting("google_maps_api_key")
+    if not google_maps_key:
+        print("⚠️ google_maps_api_key not set in admin settings — returning no places")
+        return []
+
+    headers = {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": google_maps_key,
+        "X-Goog-FieldMask": _DETAILED_MASK,
+    }
+    body: dict = {
+        "textQuery": query,
+        "languageCode": "en",
+        "locationBias": {"circle": {
+            "center": {"latitude": latitude, "longitude": longitude},
+            "radius": float(min(max(radius_m, 500.0), 50000.0)),
+        }},
+    }
+    if open_now:
+        body["openNow"] = True
+    if min_rating:
+        body["minRating"] = min_rating
+    if cheap:
+        body["priceLevels"] = _LOW_PRICES
+
+    client = await _get_http_client()
+    async with _google_call_semaphore:
+        async with telemetry.track(
+            "google_maps", "text_search_detailed",
+            sku="text_search_enterprise",
+            cache_key=f"tsd:{query.strip().lower()}",
+            params=body,
+        ) as t:
+            resp = await client.post("https://places.googleapis.com/v1/places:searchText", json=body, headers=headers)
+            t.upstream(resp)
+    if resp.status_code != 200:
+        print(f"❌ Google searchText (detailed) HTTP {resp.status_code}: {resp.text[:600]}")
+        resp.raise_for_status()
+    return resp.json().get("places", [])
+
+
+async def locate(*, query: str, latitude: float, longitude: float) -> Optional[dict]:
+    """Where a named place is, for a search around it: "JFK Airport" from
+    Midtown gives the airport. {"name", "latitude", "longitude"}, or None."""
+    async with async_session() as db:
+        google_maps_key = await SettingsService(db).get_setting("google_maps_api_key")
+    if not google_maps_key:
+        return None
+    headers = {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": google_maps_key,
+        "X-Goog-FieldMask": "places.displayName,places.location",
+    }
+    body = {
+        "textQuery": query,
+        "languageCode": "en",
+        "pageSize": 1,
+        "locationBias": {"circle": {
+            "center": {"latitude": latitude, "longitude": longitude}, "radius": 50000.0}},
+    }
+    client = await _get_http_client()
+    async with _google_call_semaphore:
+        async with telemetry.track(
+            "google_maps", "locate", sku="text_search_pro",
+            cache_key=f"loc:{query.strip().lower()}", params=body,
+        ) as t:
+            resp = await client.post("https://places.googleapis.com/v1/places:searchText", json=body, headers=headers)
+            t.upstream(resp)
+    if resp.status_code != 200:
+        print(f"❌ Google searchText (locate) HTTP {resp.status_code}: {resp.text[:300]}")
+        return None
+    places = resp.json().get("places") or []
+    loc = (places[0].get("location") or {}) if places else {}
+    if "latitude" not in loc or "longitude" not in loc:
+        return None
+    return {
+        "name": (places[0].get("displayName") or {}).get("text") or query,
+        "latitude": float(loc["latitude"]),
+        "longitude": float(loc["longitude"]),
+    }
+
+
 async def text_search_locations(
     *,
     query: str,
@@ -713,11 +844,14 @@ async def nearby_search_typed(
         # The address bills at the same rate as the name.
         "X-Goog-FieldMask": "places.id,places.displayName,places.location,places.types,places.formattedAddress,places.photos"
     }
+    main_types = MAIN_TYPES.get(place_type)
+    if main_types:
+        headers["X-Goog-FieldMask"] += ",places.primaryType"  # same price tier as types
     body = {
         "maxResultCount": 20,
         "languageCode": "en",
         "rankPreference": "DISTANCE" if place_type in NEAREST_FIRST_TYPES else "POPULARITY",
-        "includedTypes": [place_type],
+        **({"includedPrimaryTypes": list(main_types)} if main_types else {"includedTypes": [place_type]}),
         "locationRestriction": {
             "circle": {
                 "center": {
@@ -752,7 +886,10 @@ async def nearby_search_typed(
         resp.raise_for_status()
     data = resp.json()
 
-    return data.get("places", [])
+    places = data.get("places", [])
+    if main_types:
+        places = [p for p in places if p.get("primaryType") in main_types]
+    return places
 
 
 _FOOD_TYPE_WHITELIST = {

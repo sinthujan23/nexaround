@@ -511,3 +511,45 @@ def test_proxy_never_forwards_legacy_places(monkeypatch, path, status):
         with pytest.raises(HTTPException) as e:
             asyncio.run(run())
         assert e.value.status_code == 404
+
+
+def test_a_hospital_must_be_a_hospital_first(fake_google):
+    """Google lists "hospital" on most clinics too (Bangkok, 2026-12-17):
+    near-me hospitals must have it as their main type."""
+    async def ask(kind):
+        return await google_places_client.nearby_search_typed(
+            latitude=13.737, longitude=100.56, place_type=kind, radius=3000)
+
+    fake_google.places = [{"id": "clinic", "primaryType": "medical_center"},
+                          {"id": "bumrungrad", "primaryType": "hospital"},
+                          {"id": "st-thomas", "primaryType": "general_hospital"}]
+    assert [p["id"] for p in asyncio.run(ask("hospital"))] == ["bumrungrad", "st-thomas"]
+    asyncio.run(ask("pharmacy"))
+    (hospital, h_head), (pharmacy, p_head) = ((r["json"], r["headers"]) for r in fake_google.requests)
+    assert hospital["includedPrimaryTypes"] == ["hospital", "general_hospital"]
+    assert "includedTypes" not in hospital and hospital["rankPreference"] == "POPULARITY"
+    assert "places.primaryType" in h_head["X-Goog-FieldMask"]
+    assert pharmacy["includedTypes"] == ["pharmacy"] and "includedPrimaryTypes" not in pharmacy
+    assert pharmacy["rankPreference"] == "DISTANCE" and "primaryType" not in p_head["X-Goog-FieldMask"]
+    assert google_places_client.resolve_nearby_term("Emergency room") == "hospital"
+
+
+def test_neva_filters_go_to_google_and_only_they_pay_for_ratings(fake_google):
+    async def main():
+        await google_places_client.text_search_detailed(
+            query="vegetarian restaurant", latitude=51.51, longitude=-0.12, radius_m=3000,
+            open_now=True, min_rating=4.5, cheap=True)
+        await google_places_client.text_search_detailed(
+            query="cafe", latitude=51.51, longitude=-0.12, radius_m=3000)
+        return await google_places_client.locate(query="JFK Airport", latitude=40.75, longitude=-73.98)
+
+    fake_google.places = [{"displayName": {"text": "John F. Kennedy International Airport"},
+                           "location": {"latitude": 40.64, "longitude": -73.78}}]
+    found = asyncio.run(main())
+    filtered, plain, lookup = fake_google.requests
+    assert filtered["json"]["openNow"] is True and filtered["json"]["minRating"] == 4.5
+    assert filtered["json"]["priceLevels"] == ["PRICE_LEVEL_INEXPENSIVE", "PRICE_LEVEL_MODERATE"]
+    assert "places.userRatingCount" in filtered["headers"]["X-Goog-FieldMask"]
+    assert not {"openNow", "minRating", "priceLevels"} & set(plain["json"])
+    assert lookup["json"]["pageSize"] == 1 and "rating" not in lookup["headers"]["X-Goog-FieldMask"]
+    assert found == {"name": "John F. Kennedy International Airport", "latitude": 40.64, "longitude": -73.78}

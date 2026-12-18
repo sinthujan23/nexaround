@@ -19,10 +19,20 @@ class Guide(NamedTuple):
     category: str
     rule: str
     must_search: bool
+    tip: str = ""
+    # Words a found place must have / must not have (see words()).
+    keep: tuple = ()
+    drop: tuple = ()
+
+
+def words(raw: Optional[str]) -> tuple:
+    """"beach, kind:beach ,, Club" → ("beach", "kind:beach", "club")."""
+    return tuple(w for w in (" ".join(x.split()).lower() for x in (raw or "").split(",")) if w)
 
 
 def guide_for(question: NevaQuestion, category: NevaQuestionCategory) -> Guide:
-    return Guide(category.name, category.rule or "", bool(question.must_search))
+    return Guide(category.name, category.rule or "", bool(question.must_search), question.tip or "",
+                 words(question.keep_words), words(question.drop_words))
 
 
 # The welcome screen shows this many popular questions.

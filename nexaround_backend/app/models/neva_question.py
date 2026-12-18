@@ -59,6 +59,13 @@ class NevaQuestion(Base):
     needs: Mapped[str] = mapped_column(String(16), nullable=False, default="places", server_default="places")
     # Neva must look places up for this one instead of answering from memory.
     must_search: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # How to answer this one, for Neva: what to search for, what not to show.
+    # Added when a test answer was wrong (2026-12-18); empty for most.
+    tip: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    # Comma-separated words a found place's name or kind must have (keep) or
+    # must not have (drop) to reach Neva; "kind:" matches the kind alone.
+    keep_words: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    drop_words: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="draft", server_default="draft")
     is_live: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     note: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")

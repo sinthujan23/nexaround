@@ -43,12 +43,64 @@ class NevaSpeechClip {
   }
 }
 
+/// A button under Neva's answer that opens a web page or an app's store
+/// page: a ride app (one page per platform) or luggage storage.
+class NevaLink {
+  final String kind;
+  final String label;
+  final String url;
+  final String iosUrl;
+  final String androidUrl;
+  final String iconUrl;
+
+  const NevaLink({
+    required this.kind,
+    required this.label,
+    this.url = '',
+    this.iosUrl = '',
+    this.androidUrl = '',
+    this.iconUrl = '',
+  });
+
+  /// The page to open on this phone, or '' when there is none.
+  String get target {
+    final own = Platform.isIOS ? iosUrl : androidUrl;
+    return own.isNotEmpty ? own : url;
+  }
+
+  factory NevaLink.fromMap(Map map) => NevaLink(
+        kind: (map['kind'] ?? '').toString(),
+        label: (map['label'] ?? '').toString(),
+        url: (map['url'] ?? '').toString(),
+        iosUrl: (map['ios_url'] ?? '').toString(),
+        androidUrl: (map['android_url'] ?? '').toString(),
+        iconUrl: (map['icon_url'] ?? '').toString(),
+      );
+
+  Map<String, String> toMap() => {
+        'kind': kind,
+        'label': label,
+        'url': url,
+        'ios_url': iosUrl,
+        'android_url': androidUrl,
+        'icon_url': iconUrl,
+      };
+
+  static List<NevaLink> listFrom(dynamic raw) => [
+        for (final item in (raw is List ? raw : const []))
+          if (item is Map) NevaLink.fromMap(item),
+      ].where((l) => l.label.isNotEmpty && l.target.isNotEmpty).toList();
+}
+
 /// One Neva reply from the backend: her text, plus the real places she found
 /// when the question was "where is…" (empty otherwise), nearest first.
 class NevaReply {
   final String text;
   final List<AttractionEntity> places;
   final String query;
+
+  /// Buttons under the answer (ride apps, luggage storage).
+  final List<NevaLink> links;
 
   /// The reply as clips to speak, first one short so playback starts early.
   final List<NevaSpeechClip> speech;
@@ -64,6 +116,7 @@ class NevaReply {
     required this.text,
     this.places = const [],
     this.query = '',
+    this.links = const [],
     this.speech = const [],
     this.transcript = '',
     this.voicePaused = false,
@@ -219,6 +272,16 @@ class NevaService {
     return savedQuestions;
   }
 
+  /// The new answer buttons this app can open. The backend leaves out any
+  /// other new button: apps up to 1.0.26 opened unknown ones as the map.
+  static const features = [
+    'experiences',
+    'nearbuzz',
+    'city_guides',
+    'list_experience',
+    'links',
+  ];
+
   /// [questionId] is the ready-made question that was tapped, if any: the
   /// backend adds the rules for that kind of question.
   static Future<NevaReply?> chat({
@@ -239,6 +302,7 @@ class NevaService {
           if (latitude != null && longitude != null) 'longitude': longitude,
           if (area != null && area.isNotEmpty && area != 'Nearby') 'area': area,
           if (history != null && history.isNotEmpty) 'history': history,
+          'features': features,
         },
         options: _options,
       );
@@ -270,6 +334,7 @@ class NevaService {
         if (latitude != null && longitude != null) 'longitude': longitude.toString(),
         if (area != null && area.isNotEmpty && area != 'Nearby') 'area': area,
         if (history != null && history.isNotEmpty) 'history': jsonEncode(history),
+        'features': features.join(','),
       });
       final response = await ApiClient.instance.post(
         '${ApiConstants.apiVersion}/neva/voice',
@@ -379,6 +444,7 @@ class NevaService {
       text: text,
       places: places,
       query: (data['query'] ?? '').toString(),
+      links: NevaLink.listFrom(data['links']),
       speech: NevaSpeechClip.listFrom(data['speech']),
       transcript: (data['transcript'] ?? '').toString().trim(),
       voicePaused: data['voice_paused'] == true,

@@ -16,7 +16,7 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.place import PlaceResponse
-from app.services import neva_questions, neva_service, neva_voice, plan_service
+from app.services import neva_features, neva_questions, neva_service, neva_voice, plan_service
 from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
@@ -43,12 +43,25 @@ class NevaChatRequest(BaseModel):
     mode: Literal["text", "voice"] = "text"
     # A ready-made question the traveller tapped (GET /neva/questions).
     question_id: Optional[int] = Field(None, ge=1, le=2_147_483_647)
+    # The new buttons this app can show (neva_features.KNOWN_FEATURES).
+    # Absent from 1.0.26 and older, which open unknown buttons as the map.
+    features: Optional[list[str]] = Field(None, max_length=20)
 
 
 class SpeechChunk(BaseModel):
     text: str
     lang: str = ""
     sig: str
+
+
+class NevaLink(BaseModel):
+    # "ride_app": a store page per platform; "luggage": one booking page.
+    kind: str
+    label: str
+    url: str = ""
+    ios_url: str = ""
+    android_url: str = ""
+    icon_url: str = ""
 
 
 class NevaChatResponse(BaseModel):
@@ -60,6 +73,8 @@ class NevaChatResponse(BaseModel):
     # The reply as clips the app may ask /neva/speak to say, first one short.
     speech: list[SpeechChunk] = []
     lang: str = ""
+    # Buttons under the answer that open a web page or an app's store page.
+    links: list[NevaLink] = []
 
 
 class NevaVoiceResponse(NevaChatResponse):
@@ -127,6 +142,8 @@ async def neva_chat(
             user_id=current_user.id,
             voice=body.mode == "voice",
             guide=guide,
+            db=db,
+            features=neva_features.app_features(body.features),
         )
     except neva_service.NevaUnavailable as e:
         # The app answers through the plain proxy instead.
@@ -149,6 +166,7 @@ async def neva_voice_turn(
     longitude: Optional[float] = Form(None, ge=-180.0, le=180.0),
     area: Optional[str] = Form(None, max_length=200),
     history: Optional[str] = Form(None, max_length=60000, description="JSON list of {role, text}"),
+    features: Optional[str] = Form(None, max_length=300, description="Comma-separated, as /neva/chat's features"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -196,6 +214,8 @@ async def neva_voice_turn(
             audio=(clip, mime),
             voice=True,
             transcript=hearing,
+            db=db,
+            features=neva_features.app_features(features.split(",") if isinstance(features, str) else None),
         )
     except neva_service.NevaUnavailable as e:
         hearing.cancel()

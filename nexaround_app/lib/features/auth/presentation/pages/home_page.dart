@@ -330,6 +330,12 @@ class HomePageState extends State<HomePage>
     });
   }
 
+  void switchToCityGuides() {
+    setState(() {
+      _selectedIndex = 6; // City Guides Tab
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     // Every change of tab rebuilds this page; repeats are ignored.
@@ -346,6 +352,7 @@ class HomePageState extends State<HomePage>
           else if (tabIndex == 3) switchToDiscover(initialTab: subTab ?? 0);
           else if (tabIndex == 4) switchToPlans(initialTab: subTab ?? 0);
           else if (tabIndex == 5) switchToProfile();
+          else if (tabIndex == 6) switchToCityGuides();
         },
       ),
       DiscoverPage(

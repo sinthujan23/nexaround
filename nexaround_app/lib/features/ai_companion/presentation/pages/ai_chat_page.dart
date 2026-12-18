@@ -18,6 +18,11 @@ import 'package:nexaround_app/core/services/permission_service.dart';
 import 'package:nexaround_app/features/attractions/domain/entities/attraction.dart';
 import 'package:nexaround_app/features/ai_companion/presentation/widgets/neva_questions.dart';
 import 'package:nexaround_app/features/living_map/presentation/pages/smart_tourism_map_page.dart';
+import 'package:nexaround_app/features/city_tours/presentation/pages/city_tours_page.dart';
+import 'package:nexaround_app/features/experiences/presentation/pages/experiences_page.dart';
+import 'package:nexaround_app/features/experiences/presentation/pages/provider_application_page.dart';
+import 'package:nexaround_app/features/nearbuzz/presentation/nearbuzz_page.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class AiChatPage extends StatefulWidget {
   final String? initialPrompt;
@@ -557,6 +562,7 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
               places: places.isEmpty ? null : places,
               placesCategoryLabel: reply?.query,
               actions: parsed.actions.isEmpty ? null : parsed.actions,
+              links: (reply == null || reply.links.isEmpty) ? null : reply.links,
               speech: (reply == null || reply.speech.isEmpty) ? null : reply.speech,
             ),
           );
@@ -766,6 +772,7 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
       places: reply.places.isEmpty ? null : reply.places,
       placesCategoryLabel: reply.query,
       actions: parsed.actions.isEmpty ? null : parsed.actions,
+      links: reply.links.isEmpty ? null : reply.links,
       speech: reply.speech.isEmpty ? null : reply.speech,
     );
     setState(() {
@@ -1347,6 +1354,10 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
                 const SizedBox(height: 8),
                 _buildActionChips(actions),
               ],
+              if (message.links != null && message.links!.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                _buildLinkButtons(message.links!),
+              ],
               if (places != null && places.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 _NevaPlacesMap(
@@ -1422,6 +1433,22 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
             icon = Icons.account_balance_wallet_rounded;
             color = const Color(0xFF00B894);
             break;
+          case 'experiences':
+            icon = Icons.kayaking_rounded;
+            color = const Color(0xFF00897B);
+            break;
+          case 'nearbuzz':
+            icon = Icons.local_activity_rounded;
+            color = const Color(0xFFE53935);
+            break;
+          case 'city_guides':
+            icon = Icons.directions_walk_rounded;
+            color = const Color(0xFF3949AB);
+            break;
+          case 'list_experience':
+            icon = Icons.storefront_rounded;
+            color = const Color(0xFF8E24AA);
+            break;
           case 'map':
           default:
             icon = Icons.explore_rounded;
@@ -1466,6 +1493,27 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
   }
 
   void _handleAction(_NevaAction action) {
+    // These open over the chat, wherever Neva was opened from.
+    switch (action.type) {
+      case 'experiences':
+        Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => ExperiencesPage(latitude: _userLat, longitude: _userLng),
+        ));
+        return;
+      case 'nearbuzz':
+        openNearbuzzPage(context);
+        return;
+      case 'list_experience':
+        showProviderApplicationPage(context);
+        return;
+      case 'city_guides':
+        if (widget.onNavigateTab != null) {
+          widget.onNavigateTab!(6);
+        } else {
+          Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CityToursPage()));
+        }
+        return;
+    }
     if (widget.onNavigateTab != null) {
       switch (action.type) {
         case 'ar':
@@ -1491,6 +1539,73 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
       if (Navigator.canPop(context)) {
         Navigator.pop(context);
       }
+    }
+  }
+
+  /// Ride apps and luggage storage: each opens its page outside the app.
+  Widget _buildLinkButtons(List<NevaLink> links) {
+    const color = Color(0xFF0F766E);
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: links.map((link) {
+        final icon = link.kind == 'luggage' ? Icons.luggage_rounded : Icons.local_taxi_rounded;
+        return Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => _openLink(link),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: color.withValues(alpha: 0.3), width: 1),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (link.iconUrl.isNotEmpty)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: Image.network(
+                        link.iconUrl,
+                        width: 16,
+                        height: 16,
+                        errorBuilder: (_, __, ___) => Icon(icon, size: 16, color: color),
+                      ),
+                    )
+                  else
+                    Icon(icon, size: 16, color: color),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      link.label,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: color),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  const Icon(Icons.open_in_new_rounded, size: 11, color: color),
+                ],
+              ),
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
+  Future<void> _openLink(NevaLink link) async {
+    final uri = Uri.tryParse(link.target);
+    if (uri == null || !(uri.scheme == 'https' || uri.scheme == 'http')) return;
+    try {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        _snack("Couldn't open that link.");
+      }
+    } catch (e) {
+      debugPrint('Neva link not opened: $e');
+      _snack("Couldn't open that link.");
     }
   }
 
@@ -1791,6 +1906,8 @@ class _ChatMessage {
   final List<AttractionEntity>? places;
   final String? placesCategoryLabel;
   final List<_NevaAction>? actions;
+  // Buttons that open a web page or an app's store page.
+  final List<NevaLink>? links;
   // Neva's reply as signed clips the backend will speak.
   final List<NevaSpeechClip>? speech;
 
@@ -1801,6 +1918,7 @@ class _ChatMessage {
     this.places,
     this.placesCategoryLabel,
     this.actions,
+    this.links,
     this.speech,
   });
 
@@ -1811,6 +1929,8 @@ class _ChatMessage {
     'placesCategoryLabel': placesCategoryLabel,
     if (actions != null && actions!.isNotEmpty)
       'actions': actions!.map((a) => a.toMap()).toList(),
+    if (links != null && links!.isNotEmpty)
+      'links': links!.map((l) => l.toMap()).toList(),
     if (speech != null && speech!.isNotEmpty)
       'speech': speech!.map((c) => c.toMap()).toList(),
     if (places != null && places!.isNotEmpty)
@@ -1854,6 +1974,7 @@ class _ChatMessage {
       }
     }
     final clips = NevaSpeechClip.listFrom(map['speech']);
+    final links = NevaLink.listFrom(map['links']);
     return _ChatMessage(
       text: (map['text'] ?? '').toString(),
       isUser: map['isUser'] == true,
@@ -1861,6 +1982,7 @@ class _ChatMessage {
       places: plcs.isEmpty ? null : plcs,
       placesCategoryLabel: map['placesCategoryLabel']?.toString(),
       actions: acts.isEmpty ? null : acts,
+      links: links.isEmpty ? null : links,
       speech: clips.isEmpty ? null : clips,
     );
   }

@@ -131,6 +131,13 @@ function TestDrawer({ question, rule, onClose, onSave }) {
         <label className="form-label" htmlFor="nq-note">Note</label>
         <textarea id="nq-note" className="form-textarea" value={note} maxLength={2000} onChange={(e) => setNote(e.target.value)} placeholder="What was wrong, or what to remember" />
       </div>
+      {question.tip && <div className="nq-hint">Tip for Neva: {question.tip}</div>}
+      {(question.keep_words || question.drop_words) && (
+        <div className="nq-hint">
+          Places: {question.keep_words ? `only with “${question.keep_words}”` : 'all'}
+          {question.drop_words ? `, never with “${question.drop_words}”` : ''}
+        </div>
+      )}
       {rule && <div className="nq-hint">Category rule: {rule}</div>}
     </Drawer>
   );
@@ -144,6 +151,9 @@ function QuestionDrawer({ question, categories, categoryId, onClose, onSave }) {
     category_id: question?.category_id || categoryId || categories[0]?.id,
     needs: question?.needs || 'places',
     must_search: question ? question.must_search : true,
+    tip: question?.tip || '',
+    keep_words: question?.keep_words || '',
+    drop_words: question?.drop_words || '',
     note: question?.note || '',
     ...(question ? { status: question.status } : {}),
   });
@@ -153,7 +163,10 @@ function QuestionDrawer({ question, categories, categoryId, onClose, onSave }) {
   const submit = async (e) => {
     e.preventDefault();
     setSaving(true);
-    const body = { ...form, text: form.text.trim(), note: form.note.trim() };
+    const body = {
+      ...form, text: form.text.trim(), tip: form.tip.trim(), note: form.note.trim(),
+      keep_words: form.keep_words.trim(), drop_words: form.drop_words.trim(),
+    };
     // An unchanged status stays out, so the checked date is kept.
     if (question && body.status === question.status) delete body.status;
     if (!await onSave(body)) setSaving(false);
@@ -190,6 +203,18 @@ function QuestionDrawer({ question, categories, categoryId, onClose, onSave }) {
       <div className="form-group">
         <Switch checked={form.must_search} onChange={(v) => set('must_search', v)} label="Neva must look up real places" />
         <div className="nq-hint">Turn off only for advice questions, like “I lost my passport”.</div>
+      </div>
+      <div className="form-group">
+        <label className="form-label" htmlFor="nq-tip">Tip for Neva</label>
+        <textarea id="nq-tip" className="form-textarea" maxLength={1000} value={form.tip} onChange={(e) => set('tip', e.target.value)} placeholder="Search 'yoga studio'. Name yoga studios, not gyms." />
+        <div className="nq-hint">How Neva should answer this question: what to search for, what not to show. Leave empty when her answer is already right.</div>
+      </div>
+      <div className="form-group">
+        <label className="form-label" htmlFor="nq-keep">Show only places with these words</label>
+        <input id="nq-keep" className="form-input" maxLength={500} value={form.keep_words} onChange={(e) => set('keep_words', e.target.value)} placeholder="kind:beach" />
+        <label className="form-label" htmlFor="nq-drop" style={{ marginTop: 10 }}>Never show places with these words</label>
+        <input id="nq-drop" className="form-input" maxLength={500} value={form.drop_words} onChange={(e) => set('drop_words', e.target.value)} placeholder="club, bar, sport" />
+        <div className="nq-hint">Separate words with commas. They are checked against each place's name and kind, before Neva sees the places. Start a word with “kind:” to check the kind only, or “name:” to check the name only. Leave both empty to show every place.</div>
       </div>
       {question && (
         <div className="form-group">

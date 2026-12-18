@@ -221,9 +221,56 @@ def test_apps_that_know_nothing_of_questions_are_unaffected(chat_endpoint):
 
 def test_guide_for_reads_the_question_and_its_category():
     c = NevaQuestionCategory(id=1, name="Shopping", rule="Be careful.", is_active=True)
-    assert neva_questions.guide_for(_question(), c) == ("Shopping", "Be careful.", True)
+    assert neva_questions.guide_for(_question(), c) == ("Shopping", "Be careful.", True, "", (), ())
+    worded = neva_questions.guide_for(_question(keep_words="kind:beach, Beach ", drop_words="club,, bar"), c)
+    assert worded.keep == ("kind:beach", "beach") and worded.drop == ("club", "bar")
+    tipped = neva_questions.guide_for(_question(tip="Search 'yoga studio'."), c)
+    assert tipped.tip == "Search 'yoga studio'."
 
 
 def test_a_category_without_a_rule_adds_none():
     text = neva_service._guide_rules(neva_questions.Guide("Mine", " ", True))
     assert '"Mine" list' in text and "What matters" not in text
+
+
+# ── Tips, after wrong test answers (2026-12-18) ─────────────────────────────
+
+def test_a_question_s_tip_reaches_neva(scripted):  # noqa: F811
+    calls, script, results = scripted
+    results[3000] = EXCHANGES
+    script.extend([_reply(call="currency exchange"), _reply(text="LuLu Exchange is closest.\n[pins:1]")])
+    _chat("Find a currency exchange counter.", guide=GUIDE._replace(tip="Search 'currency exchange', never banks."))
+    system = calls["gemini"][0]["body"]["system_instruction"]["parts"][0]["text"]
+    assert "- How to answer it: Search 'currency exchange', never banks." in system
+
+
+def test_no_tip_adds_nothing():
+    assert "How to answer it" not in neva_service._guide_rules(GUIDE)
+    assert "How to answer it" not in neva_service._guide_rules(GUIDE._replace(tip="  "))
+
+
+def test_a_shop_that_sells_is_no_rental_for_any_question():
+    """Camera, suitcase and laptop shops were offered as rentals (2026-12-17)."""
+    assert "a shop that sells something does not rent or repair it" in neva_service.NEVA_HONESTY_RULES
+
+
+def test_the_panel_saves_a_tip():
+    out, db, detail = _edit(_question(tip=""), tip="Search 'post office'.")
+    assert out["tip"] == "Search 'post office'." and db.saved and detail["fields"] == ["tip"]
+    assert api.QuestionCreate(category_id=1, text="Find a scale.").tip == ""
+    with pytest.raises(ValidationError):
+        api.QuestionUpdate(tip="x" * 1001)
+
+
+def test_the_panel_saves_place_words():
+    out, db, detail = _edit(_question(keep_words="", drop_words=""), keep_words="kind:beach", drop_words="club, bar")
+    assert (out["keep_words"], out["drop_words"]) == ("kind:beach", "club, bar") and db.saved
+    assert sorted(detail["fields"]) == ["drop_words", "keep_words"]
+    assert api.QuestionCreate(category_id=1, text="Find a beach.").keep_words == ""
+    with pytest.raises(ValidationError):
+        api.QuestionUpdate(drop_words="x" * 501)
+
+
+def test_place_words_are_read_loosely():
+    assert neva_questions.words(" Pottery , kind:art  studio,,") == ("pottery", "kind:art studio")
+    assert neva_questions.words(None) == ()

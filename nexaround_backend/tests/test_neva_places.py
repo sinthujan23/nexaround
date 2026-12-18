@@ -401,6 +401,259 @@ def test_typed_near_me_results_are_nearest_first_with_an_address(search_world):
 
 def test_google_ranks_errands_by_distance_and_outings_by_popularity():
     from app.services import google_places_client as g
-    assert {"pharmacy", "atm", "hospital", "police", "gas_station"} <= g.NEAREST_FIRST_TYPES
+    assert {"pharmacy", "atm", "police", "gas_station"} <= g.NEAREST_FIRST_TYPES
+    assert "hospital" not in g.NEAREST_FIRST_TYPES, "nearest-first gave clinics: see MAIN_TYPES"
     assert not {"restaurant", "cafe", "lodging", "museum", "park", "beach"} & g.NEAREST_FIRST_TYPES
     assert g.NEAREST_FIRST_TYPES <= set(g.NEARBY_TERM_TYPES.values()), "no type we never ask for"
+
+
+
+def test_hospital_answers_saved_before_the_main_type_rule_are_not_reused(search_world, monkeypatch):
+    """Answers cached before 2026-12-18 hold clinics: hospitals get their own key."""
+    ps, asked = search_world
+    keys = []
+    saved = ps.place_cache_service.set_cached
+
+    async def _set(key, value, *a, **k):
+        keys.append(key)
+        return await saved(key, value, *a, **k)
+
+    monkeypatch.setattr(ps.place_cache_service, "set_cached", _set)
+    _search(ps, "hospital", radius_m=3000, near_me=True)
+    _search(ps, "pharmacy", radius_m=3000, near_me=True)
+    assert asked["typed"] == [("hospital", 3000), ("pharmacy", 3000)]
+    assert any(":near:hospital:main:" in k for k in keys)
+    assert any(":near:pharmacy:" in k for k in keys)
+
+
+def test_yoga_and_tourist_information_are_searched_by_type():
+    """"yoga wellness centre" missed studios 30 m away; "tourist information"
+    gave a luggage service and a tour agency (2026-12-17)."""
+    from app.services import google_places_client as g
+    assert g.resolve_nearby_term("Yoga studio") == "yoga_studio"
+    assert g.resolve_nearby_term("tourist information centre") == "tourist_information_center"
+    assert g.MAIN_TYPES["tourist_information_center"] == ("tourist_information_center", "visitor_center")
+
+
+# ── Step 4: open now, rating, cheap, near a named place (2026-12-18) ────────
+
+@pytest.fixture
+def detailed(scripted, monkeypatch):
+    """`scripted`, plus Google's filtered search and the place lookup."""
+    calls, script, results = scripted
+    calls["detailed"], calls["locate"] = [], []
+
+    async def _detailed(*, query, latitude, longitude, radius_m, **filters):
+        calls["detailed"].append({"query": query, "at": (latitude, longitude), "radius_m": radius_m, **filters})
+        return PlacesNearbyResponse(places=list(results.get(int(radius_m), [])))
+
+    async def _locate(query, latitude, longitude):
+        calls["locate"].append(query)
+        return {"name": "Zayed International Airport", "latitude": 24.43, "longitude": 54.65} if "airport" in query.lower() else None
+
+    monkeypatch.setattr(neva_service.places_service, "search_detailed", _detailed)
+    monkeypatch.setattr(neva_service.places_service, "locate", _locate)
+    return calls, script, results
+
+
+def _call_with(**args):
+    return {"candidates": [{"content": {"role": "model", "parts": [
+        {"functionCall": {"name": "find_places", "args": args}}]}}]}
+
+
+def _sent_to_her(calls):
+    """What find_places answered, as she saw it."""
+    return calls["gemini"][-1]["body"]["contents"][-1]["parts"][0]["functionResponse"]["response"]
+
+
+def test_open_now_asks_google_and_tells_her_so(detailed):
+    calls, script, results = detailed
+    open_one = _place("LuLu Exchange", 337)
+    open_one.opening_hours = {"open_now": True, "weekday_text": ["Monday: Open 24 hours"]}
+    results[3000] = [open_one]
+    script.extend([_call_with(query="pharmacy", open_now=True), _reply(text="LuLu is open.\n[pins:1]")])
+    reply = _chat("Find a pharmacy open right now.")
+    assert calls["search"] == [] and calls["detailed"] == [
+        {"query": "pharmacy", "at": AL_DANAH, "radius_m": 3000, "open_now": True}]
+    sent = _sent_to_her(calls)
+    assert sent["only_places"] == ["open right now, according to Google"]
+    assert sent["places"][0]["open_now"] is True
+    assert [p.name for p in reply["places"]] == ["LuLu Exchange"]
+
+
+def test_a_plain_search_is_unchanged(scripted):
+    calls, script, results = scripted
+    results[3000] = EXCHANGES
+    script.extend([_reply(call="money exchange"), _reply(text="LuLu.\n[pins:2]")])
+    _chat()
+    assert "only_places" not in _sent_to_her(calls) and "searched_around" not in _sent_to_her(calls)
+
+
+@pytest.mark.parametrize("args, sent", [
+    ({"min_rating": 4.7}, {"min_rating": 4.5}),
+    ({"min_rating": "4"}, {"min_rating": 4.0}),
+    ({"min_rating": "great"}, {}),
+    ({"min_rating": 0.5}, {}),
+    ({"open_now": "yes", "cheap": True}, {"cheap": True}),
+])
+def test_her_filters_are_checked(args, sent):
+    assert neva_service._filters(args) == sent
+
+
+def test_near_a_named_place_searches_there_and_says_from_where(detailed):
+    calls, script, results = detailed
+    results[3000] = [_place("Airport Hotel", 400)]
+    script.extend([_call_with(query="hotel", near="Abu Dhabi airport"), _reply(text="Airport Hotel.\n[pins:1]")])
+    reply = _chat("Find accommodation near the airport.")
+    assert calls["locate"] == ["Abu Dhabi airport"]
+    assert calls["search"] == [{"query": "hotel", "radius_m": 3000, "near_me": True}]
+    sent = _sent_to_her(calls)
+    assert sent["searched_around"] == "Zayed International Airport"
+    assert sent["places"][0]["distance"] == "400 m from Zayed International Airport"
+    assert reply["query"] == "hotel near Zayed International Airport"
+
+
+def test_a_place_google_does_not_know_is_not_guessed(detailed):
+    calls, script, _ = detailed
+    script.extend([_call_with(query="hotel", near="my cousin's house"), _reply(text="Where is it exactly?")])
+    reply = _chat("Find a hotel near my cousin's house.")
+    assert calls["search"] == [] and calls["detailed"] == []
+    assert "Could not find" in _sent_to_her(calls)["note"] and reply["places"] == []
+
+
+def test_hours_today_are_the_place_s_own_today():
+    p = _place("Café", 100)
+    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    p.opening_hours = {"weekday_text": [f"{d}: 9 AM – 5 PM" for d in days], "utc_offset_min": 0}
+    today = days[datetime.now(timezone.utc).weekday()]
+    assert neva_service.hours_today(p) == f"{today}: 9 AM – 5 PM"
+    p.opening_hours = {"weekday_text": ["Monday: 9 AM – 5 PM"]}
+    assert neva_service.hours_today(p) == ""
+
+
+def test_detailed_search_leaves_out_places_with_few_reviews(monkeypatch):
+    """Fake "pharmacies" with 0-4 reviews were the only ones open at 5 am in London."""
+    from app.services import places_service as ps
+    stored = {}
+
+    async def _get(key):
+        return None
+
+    async def _set(key, value, ttl=None):
+        stored[key] = (value, ttl)
+
+    async def _google(**kw):
+        def raw(name, reviews, dlat):
+            return {"id": name, "displayName": {"text": name}, "types": ["pharmacy"], "userRatingCount": reviews,
+                    "rating": 4.2, "location": {"latitude": AL_DANAH[0] + dlat, "longitude": AL_DANAH[1]},
+                    "regularOpeningHours": {"weekdayDescriptions": ["Monday: Open 24 hours"]}, "utcOffsetMinutes": 240}
+        return [raw("Get Pills Online", 0, 0.001), raw("BIOTECH", 4, 0.002), raw("Online Only", 11, 0.02),
+                raw("MediRush Pharmacy", 73, 0.03)]
+
+    async def _all(dicts):
+        return [PlaceResponse(**d) for d in dicts]
+
+    monkeypatch.setattr(ps.place_cache_service, "get_cached", _get)
+    monkeypatch.setattr(ps.place_cache_service, "set_cached", _set)
+    monkeypatch.setattr(ps.google_places_client, "text_search_detailed", _google)
+    monkeypatch.setattr(ps, "_visible_responses", _all)
+    found = asyncio.run(ps.search_detailed(query="pharmacy", latitude=AL_DANAH[0], longitude=AL_DANAH[1],
+                                           radius_m=10000, open_now=True)).places
+    assert [p.name for p in found] == ["MediRush Pharmacy"]
+    assert found[0].opening_hours == {"weekday_text": ["Monday: Open 24 hours"], "utc_offset_min": 240, "open_now": True}
+    (key, (_, ttl)), = stored.items()
+    assert ":pharmacy:o1r0c0" in key and ttl == 15 * 60
+    cheap = asyncio.run(ps.search_detailed(query="cafe", latitude=AL_DANAH[0], longitude=AL_DANAH[1],
+                                           radius_m=3000, cheap=True)).places
+    assert len(cheap) == 4, "reviews only count for open now and rating"
+
+
+def test_cheap_is_not_asked_for_places_to_stay(detailed):
+    """Google prices restaurants, hardly ever hostels: 'cheap' found none in Tokyo."""
+    calls, script, results = detailed
+    results[3000] = [_place("Budget Hostel", 300)]
+    script.extend([_call_with(query="hostel", cheap=True), _reply(text="Budget Hostel.\n[pins:1]")])
+    _chat("Find a safe and affordable hostel nearby.")
+    assert calls["detailed"] == [] and calls["search"][0]["query"] == "hostel"
+
+
+def test_with_hours_brings_hours_without_filtering(detailed):
+    calls, script, results = detailed
+    results[3000] = [_place("Night Owl Diner", 200)]
+    script.extend([_call_with(query="late night restaurant", with_hours=True), _reply(text="Night Owl.\n[pins:1]")])
+    _chat("Find a restaurant open after midnight.")
+    assert calls["detailed"] == [{"query": "late night restaurant", "at": AL_DANAH, "radius_m": 3000}]
+    assert "only_places" not in _sent_to_her(calls)
+
+
+def test_too_strict_a_search_shows_what_there_is_and_says_so(detailed, monkeypatch):
+    calls, script, results = detailed
+    results[3000] = [_place("Dim Sum House", 250)]
+
+    async def _detailed(*, query, latitude, longitude, radius_m, **filters):
+        calls["detailed"].append(filters)
+        return PlacesNearbyResponse(places=[] if filters else list(results.get(int(radius_m), [])))
+
+    monkeypatch.setattr(neva_service.places_service, "search_detailed", _detailed)
+    script.extend([_call_with(query="restaurant", min_rating=4.5, cheap=True), _reply(text="Dim Sum House.\n[pins:1]")])
+    reply = _chat("Find a cheap, well-rated restaurant.")
+    assert calls["detailed"] == [{"min_rating": 4.5, "cheap": True}] * 2 + [{}]
+    sent = _sent_to_her(calls)
+    assert "only_places" not in sent and "do not claim they meet it" in sent["note"]
+    assert [p.name for p in reply["places"]] == ["Dim Sum House"]
+
+
+def test_a_place_google_returns_twice_is_shown_once():
+    twice = [_place("Fort Kochi Beach", 558), _place("Fort Kochi Beach", 560), _place("Mahatma Gandhi Beach", 321)]
+    assert [p.name for p in neva_service._distinct(twice)] == ["Fort Kochi Beach", "Mahatma Gandhi Beach"]
+
+
+
+# ── A question's keep/drop words (2026-12-18) ───────────────────────────────
+
+def _kind(name, metres, *tags):
+    return _place(name, metres).model_copy(update={"tags": list(tags)})
+
+
+@pytest.mark.parametrize("name, tags, keep, drop, ok", [
+    ("The Pottery Shop", ["shopping_mall"], ("pottery",), ("shop",), False),
+    ("Clay Pottery Workshop", ["art_studio"], ("pottery",), ("shop",), True),
+    ("Bad Beach Bangkok", [], ("kind:beach",), (), False),
+    ("Bondi Beach", ["beach", "tourist_attraction"], ("kind:beach",), ("club",), True),
+    ("TRIBE Sky Beach Club", ["bar", "beach"], ("kind:beach",), ("club",), False),
+    ("Bangkok PAC", ["tourist_information_center", "tour_agency"], (), ("kind:tour agency",), False),
+    ("Bangkok PAC", ["tourist_information_center", "tour_agency"], ("name:information",), (), False),
+    ("TfL Visitor Centre", ["tourist_information_center", "tour_agency"], ("name:information", "name:visitor"), (), True),
+])
+def test_a_place_must_pass_the_questions_words(name, tags, keep, drop, ok):
+    accept = neva_service.place_filter(keep, drop)
+    assert accept(_kind(name, 100, *tags)) is ok
+
+
+def test_no_words_no_filter():
+    assert neva_service.place_filter((), ()) is None
+
+
+def test_the_wrong_kinds_never_reach_her_and_the_search_widens(scripted):
+    from app.services.neva_questions import Guide
+    calls, script, results = scripted
+    results[3000] = [_kind("TRIBE Sky Beach Club", 891, "bar", "beach"), _kind("Bad Beach Bangkok", 155)]
+    results[10000] = [_kind("Bang Kachao Beach", 7400, "beach")]
+    script.append(_reply(call="beach"))
+    script.append(_reply(text="The closest real beach is **Bang Kachao Beach** ✨"))
+    guide = Guide("Couples", "", True, "", ("kind:beach",), ("club", "bar"))
+    reply = _chat("Find a quiet beach away from crowds.", guide=guide)
+    assert [c["radius_m"] for c in calls["search"]] == [3000, 10000]
+    sent = calls["gemini"][1]["body"]["contents"][-1]["parts"][0]["functionResponse"]["response"]
+    assert [p["name"] for p in sent["places"]] == ["Bang Kachao Beach"]
+    assert [p.name for p in reply["places"]] == ["Bang Kachao Beach"]
+
+
+def test_no_pinned_claim_over_an_empty_map(scripted):
+    """Tokyo, 2026-12-18: "no boat rental nearby", then "I've pinned it below"."""
+    calls, script, results = scripted
+    script.append(_reply(call="boat rental"))
+    script.append(_reply(text="I couldn't find a boat rental near Shinjuku. I've pinned it on the map below 🗺️. Try the river cruises instead!\n[pins:none]"))
+    reply = _chat("Find a boat rental service.")
+    assert reply["places"] == []
+    assert reply["text"] == "I couldn't find a boat rental near Shinjuku. Try the river cruises instead!"

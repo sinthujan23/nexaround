@@ -52,6 +52,9 @@ class QuestionCreate(BaseModel):
     text: str = Field(..., max_length=300)
     needs: Needs = "places"
     must_search: bool = True
+    tip: str = Field("", max_length=1000)
+    keep_words: str = Field("", max_length=500)
+    drop_words: str = Field("", max_length=500)
     note: str = Field("", max_length=2000)
 
     _text = field_validator("text")(_one_line)
@@ -62,6 +65,9 @@ class QuestionUpdate(BaseModel):
     text: Optional[str] = Field(None, max_length=300)
     needs: Optional[Needs] = None
     must_search: Optional[bool] = None
+    tip: Optional[str] = Field(None, max_length=1000)
+    keep_words: Optional[str] = Field(None, max_length=500)
+    drop_words: Optional[str] = Field(None, max_length=500)
     status: Optional[Status] = None
     is_live: Optional[bool] = None
     note: Optional[str] = Field(None, max_length=2000)
@@ -87,7 +93,8 @@ class QuestionTest(BaseModel):
 def _question(q: NevaQuestion) -> dict:
     return {
         "id": q.id, "ref": q.ref, "category_id": q.category_id, "text": q.text, "needs": q.needs,
-        "must_search": q.must_search, "status": q.status, "is_live": q.is_live, "note": q.note,
+        "must_search": q.must_search, "tip": q.tip, "keep_words": q.keep_words, "drop_words": q.drop_words,
+        "status": q.status, "is_live": q.is_live, "note": q.note,
         "checked_at": q.checked_at, "checked_by": q.checked_by, "taps": q.taps,
     }
 
