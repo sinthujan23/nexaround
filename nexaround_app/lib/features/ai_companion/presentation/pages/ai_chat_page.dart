@@ -873,9 +873,24 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
       resizeToAvoidBottomInset: false,
       body: Column(
         children: [
-          _buildHeader(),
-          if (_hasPlaceContext) _buildPlaceCard(),
-          Expanded(child: _buildConversation()),
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _openCategoryId != null ? () => _openCategory(null) : null,
+            child: _buildHeader(),
+          ),
+          if (_hasPlaceContext)
+            GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: _openCategoryId != null ? () => _openCategory(null) : null,
+              child: _buildPlaceCard(),
+            ),
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: _openCategoryId != null ? () => _openCategory(null) : null,
+              child: _buildConversation(),
+            ),
+          ),
           _buildFooter(),
         ],
       ),
@@ -1053,21 +1068,11 @@ Your goal: make every traveller feel they have a brilliant, caring local friend 
         media.padding.vertical -
         media.viewInsets.bottom -
         (_hasPlaceContext ? 370 : 260);
-    return AnimatedSize(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOut,
-      alignment: Alignment.topCenter,
-      child: open == null || room < 120
-          ? const SizedBox(width: double.infinity)
-          : Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: NevaQuestionPanel(
-                category: open,
-                maxHeight: math.min(media.size.height * 0.44, room),
-                onClose: () => _openCategory(null),
-                onQuestion: _askQuestion,
-              ),
-            ),
+    return NevaQuestionDrawer(
+      category: open,
+      maxHeight: math.min(media.size.height * 0.44, room),
+      onClose: () => _openCategory(null),
+      onQuestion: _askQuestion,
     );
   }
 

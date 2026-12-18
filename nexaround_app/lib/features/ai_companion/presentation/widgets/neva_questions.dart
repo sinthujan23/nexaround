@@ -362,7 +362,7 @@ class _NevaCategoryChipsState extends State<NevaCategoryChips> {
 }
 
 /// The questions of one category, opened between the buttons and the typing box.
-class NevaQuestionPanel extends StatelessWidget {
+class NevaQuestionPanel extends StatefulWidget {
   final NevaQuestionCategory category;
   final double maxHeight;
   final VoidCallback onClose;
@@ -377,63 +377,264 @@ class NevaQuestionPanel extends StatelessWidget {
   });
 
   @override
+  State<NevaQuestionPanel> createState() => _NevaQuestionPanelState();
+}
+
+class _NevaQuestionPanelState extends State<NevaQuestionPanel>
+    with SingleTickerProviderStateMixin {
+  double _dragY = 0;
+  bool _closing = false;
+  late final AnimationController _snapBack;
+  Animation<double>? _snapAnim;
+
+  @override
+  void initState() {
+    super.initState();
+    _snapBack = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 160),
+    )..addListener(() {
+        if (_snapAnim != null && mounted) {
+          setState(() => _dragY = _snapAnim!.value);
+        }
+      });
+  }
+
+  @override
+  void didUpdateWidget(covariant NevaQuestionPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.category.id != widget.category.id) {
+      _closing = false;
+      _dragY = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _snapBack.dispose();
+    super.dispose();
+  }
+
+  void _triggerClose() {
+    if (_closing) return;
+    _closing = true;
+    widget.onClose();
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    if (_closing) return;
+    _snapBack.stop();
+    final next = (_dragY + details.delta.dy).clamp(0.0, widget.maxHeight);
+    if (next != _dragY) setState(() => _dragY = next);
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    if (_closing) return;
+    final velocity = details.velocity.pixelsPerSecond.dy;
+    if (velocity > 280 || _dragY > 40) {
+      _triggerClose();
+      return;
+    }
+    if (_dragY > 0) {
+      _snapAnim = Tween<double>(begin: _dragY, end: 0).animate(
+        CurvedAnimation(parent: _snapBack, curve: Curves.easeOut),
+      );
+      _snapBack.forward(from: 0);
+    }
+  }
+
+  bool _onListScroll(ScrollNotification notification) {
+    if (_closing) return false;
+    if (notification is OverscrollNotification &&
+        notification.dragDetails != null &&
+        notification.overscroll < -20) {
+      _triggerClose();
+    } else if (notification is ScrollUpdateNotification &&
+        notification.dragDetails != null &&
+        notification.metrics.pixels < -40) {
+      _triggerClose();
+    }
+    return false;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          InkWell(
-            onTap: onClose,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 14, 16, 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      category.shortName,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.charcoal,
-                      ),
+    return ClipRect(
+      child: Transform.translate(
+        offset: Offset(0, _dragY),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: widget.maxHeight),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragUpdate: _onDragUpdate,
+                onVerticalDragEnd: _onDragEnd,
+                onVerticalDragCancel: () => _onDragEnd(DragEndDetails()),
+                child: InkWell(
+                  onTap: _triggerClose,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 8, 16, 6),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 4,
+                          margin: const EdgeInsets.only(bottom: 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFD9DEDE),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                widget.category.shortName,
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.charcoal,
+                                ),
+                              ),
+                            ),
+                            const Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 26,
+                              color: Color(0xFF7A8A8A),
+                              semanticLabel: 'Close',
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
-                  const Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 26,
-                    color: Color(0xFF7A8A8A),
-                    semanticLabel: 'Close',
+                ),
+              ),
+              Flexible(
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _onListScroll,
+                  child: ListView.separated(
+                    // A new list for each category, so it starts at its top.
+                    key: ValueKey(widget.category.id),
+                    primary: false,
+                    shrinkWrap: true,
+                    padding: EdgeInsets.zero,
+                    itemCount: widget.category.questions.length,
+                    separatorBuilder: (context, index) => const Divider(
+                      height: 1,
+                      thickness: 1,
+                      indent: 18,
+                      endIndent: 18,
+                      color: Color(0xFFEEF2F2),
+                    ),
+                    itemBuilder: (context, index) {
+                      final question = widget.category.questions[index];
+                      return _NevaQuestionRow(
+                        question: question,
+                        onTap: () => widget.onQuestion(question),
+                      );
+                    },
                   ),
-                ],
+                ),
               ),
-            ),
+            ],
           ),
-          Flexible(
-            child: ListView.separated(
-              // A new list for each category, so it starts at its top.
-              key: ValueKey(category.id),
-              primary: false,
-              shrinkWrap: true,
-              padding: EdgeInsets.zero,
-              itemCount: category.questions.length,
-              separatorBuilder: (context, index) => const Divider(
-                height: 1,
-                thickness: 1,
-                indent: 18,
-                endIndent: 18,
-                color: Color(0xFFEEF2F2),
-              ),
-              itemBuilder: (context, index) {
-                final question = category.questions[index];
-                return _NevaQuestionRow(
-                  question: question,
-                  onTap: () => onQuestion(question),
-                );
-              },
-            ),
-          ),
-        ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Animates [NevaQuestionPanel] sliding up on open and sliding down on close,
+/// keeping the closing category visible until the collapse finishes.
+class NevaQuestionDrawer extends StatefulWidget {
+  final NevaQuestionCategory? category;
+  final double maxHeight;
+  final VoidCallback onClose;
+  final ValueChanged<NevaQuestion> onQuestion;
+
+  const NevaQuestionDrawer({
+    super.key,
+    required this.category,
+    required this.maxHeight,
+    required this.onClose,
+    required this.onQuestion,
+  });
+
+  @override
+  State<NevaQuestionDrawer> createState() => _NevaQuestionDrawerState();
+}
+
+class _NevaQuestionDrawerState extends State<NevaQuestionDrawer>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _curve;
+  NevaQuestionCategory? _shown;
+  int _openSeq = 0;
+
+  bool get _shouldShow => widget.category != null && widget.maxHeight >= 120;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.dismissed && mounted && !_shouldShow) {
+          setState(() => _shown = null);
+        }
+      });
+    _curve = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    if (_shouldShow) {
+      _shown = widget.category;
+      _controller.value = 1;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant NevaQuestionDrawer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final wasShowing = oldWidget.category != null && oldWidget.maxHeight >= 120;
+    if (_shouldShow) {
+      if (!wasShowing) _openSeq++;
+      _shown = widget.category;
+      _controller.forward();
+    } else if (_shown != null) {
+      _controller.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = _shown;
+    if (shown == null) return const SizedBox(width: double.infinity);
+    return SizeTransition(
+      sizeFactor: _curve,
+      axis: Axis.vertical,
+      axisAlignment: -1.0,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: NevaQuestionPanel(
+          key: ValueKey(_openSeq),
+          category: shown,
+          maxHeight: math.max(120, widget.maxHeight),
+          onClose: widget.onClose,
+          onQuestion: widget.onQuestion,
+        ),
       ),
     );
   }
