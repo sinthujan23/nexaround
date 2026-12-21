@@ -10,7 +10,7 @@ from app.models.user import User
 from app.models.discovery_history import DiscoveryHistory
 from app.repositories.discovery_history_repository import DiscoveryHistoryRepository
 from app.schemas.discovery_history import DiscoveryHistoryCreate, DiscoveryHistoryResponse, DiscoveryGenerateRequest
-from app.services import discovery_ai_service, plan_service
+from app.services import discovery_writer, plan_service, user_country
 from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
@@ -104,35 +104,29 @@ async def _run_discovery_generation(
             return
 
         try:
-            # 1. Call Gemini to generate the itinerary
-            from datetime import date
-            date_str = date.today().strftime("%Y-%m-%d")
+            # 1. Real places, hours and routes first; the AI chooses and writes.
+            google_key = await SettingsService(db).get_setting("google_maps_api_key")
+            try:
+                clean_response = await discovery_writer.write_plan(
+                    location=data.location,
+                    lat=data.latitude,
+                    lng=data.longitude,
+                    mood=data.mood,
+                    mode=data.mode,
+                    companions=data.companions,
+                    time_available=data.time_available,
+                    user_weather=data.weather,
+                    gemini_key=api_key.strip().strip('"'),
+                    google_key=google_key or "",
+                    # A drive must not lead over a border.
+                    country=(await user_country.country_at(db, data.latitude, data.longitude)
+                             if data.mode.strip().lower() == "scenic drive" else None),
+                )
+            except discovery_writer.NothingOpen as e:
+                logger.info("Discovery found nothing to visit: %s", e)
+                clean_response = discovery_writer.NOTHING_OPEN
 
-            raw_response = await discovery_ai_service.generate_discovery_itinerary(
-                location=data.location,
-                mode=data.mode,
-                date_str=date_str,
-                time_str=data.time_of_day,
-                weather=data.weather,
-                time_available=data.time_available,
-                mood=data.mood,
-                budget=data.budget,
-                companions=data.companions,
-                api_key=api_key,
-            )
-
-            # 2. Filter hallucinated stops
-            hallucinated = await discovery_ai_service.find_hallucinated_places(
-                text=raw_response,
-                location_context=data.location,
-                center_lat=data.latitude,
-                center_lng=data.longitude,
-            )
-
-            filtered_response = discovery_ai_service.filter_hallucinated_stops(raw_response, hallucinated)
-            clean_response = discovery_ai_service.clean_raw_urls(filtered_response)
-
-            # 3. Save to database history
+            # 2. Save to database history
             item = DiscoveryHistory(
                 user_id=user_id,
                 location=data.location,
@@ -142,7 +136,7 @@ async def _run_discovery_generation(
             )
             saved_item = await repo.create(item)
 
-            # 4. Notify user via push notification
+            # 3. Notify user via push notification
             user_result = await db.execute(
                 select(User).where(User.id == user_id)
             )

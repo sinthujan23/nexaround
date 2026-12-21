@@ -88,14 +88,22 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
     {'label': 'Quiet Day', 'icon': Icons.local_library_rounded},
     {'label': 'Cozy / Rainy', 'icon': Icons.umbrella_rounded},
     {'label': 'Stressed', 'icon': Icons.sentiment_dissatisfied_rounded},
+    {'label': 'Sad', 'icon': Icons.sentiment_very_dissatisfied_rounded},
+    {'label': 'Bored', 'icon': Icons.sentiment_neutral_rounded},
+    {'label': 'Lonely', 'icon': Icons.person_rounded},
+    {'label': 'Creative', 'icon': Icons.palette_rounded},
   ];
 
   final List<Map<String, dynamic>> _modes = [
-    {'label': 'Explore', 'desc': 'Discover hidden\ngems nearby', 'icon': Icons.explore_rounded},
+    {'label': 'Explore', 'desc': 'Must-see places\nnearby', 'icon': Icons.explore_rounded},
     {'label': 'Food Quest', 'desc': 'Best local food\n& cafes', 'icon': Icons.restaurant_menu_rounded},
     {'label': 'Photo Hunt', 'desc': 'Scenic spots &\nperfect views', 'icon': Icons.camera_alt_rounded},
     {'label': 'Family Time', 'desc': 'Fun places for\neveryone', 'icon': Icons.family_restroom_rounded},
     {'label': 'Culture', 'desc': 'Heritage, art &\nlocal stories', 'icon': Icons.account_balance_rounded},
+    {'label': 'Hidden Gems', 'desc': 'Lesser-known\nlocal places', 'icon': Icons.diamond_rounded},
+    {'label': 'Rainy Day', 'desc': 'Indoor places to\nstay dry', 'icon': Icons.umbrella_rounded},
+    {'label': 'Scenic Drive', 'desc': 'Lovely roads &\nviewpoints', 'icon': Icons.directions_car_rounded},
+    {'label': 'Romantic', 'desc': 'Special places\nfor two', 'icon': Icons.favorite_rounded},
     {'label': 'Surprise Me', 'desc': 'AI picks\nsomething great', 'icon': Icons.card_giftcard_rounded},
   ];
 
