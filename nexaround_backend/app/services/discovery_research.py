@@ -101,7 +101,8 @@ _KINDS = [
     ("Gaming and interactive entertainment", {"amusement_center", "video_arcade", "bowling_alley", "escape_room",
                                                "game_center", "internet_cafe", "laser_tag_center"}),
     ("Adventure and physical activities", {"adventure_sports_center", "amusement_park", "water_park", "climbing_gym",
-                                           "zipline", "go_kart_track", "skate_park", "ski_resort"}),
+                                           "zipline", "go_kart_track", "go_karting_venue", "race_course", "skate_park",
+                                           "ski_resort", "paintball_center"}),
     ("Animals and aquariums", {"zoo", "aquarium", "wildlife_park", "wildlife_refuge", "farm"}),
     ("Nature and greenery", {"park", "city_park", "garden", "botanical_garden", "national_park", "state_park",
                              "nature_preserve", "hiking_area", "woods", "picnic_ground", "dog_park", "playground"}),
@@ -129,7 +130,7 @@ SIGHTS = "Sights and landmarks"       # Google says only "attraction": two of th
 _CLEAR_KINDS = {"Animals and aquariums", "Nature and greenery", "Scenic viewpoints and waterfronts", "Books and libraries",
                 "Art and galleries", "Museums and cultural discovery", "Historical and heritage exploration"}
 _WORKSHOP = re.compile(r"\b(workshop|pottery|ceramics?|craft studio|painting class|cooking class)\b", re.I)
-_PLAY = re.compile(r"\b(escape room|bowling|arcade|board game|laser tag|trampoline)\b", re.I)
+_PLAY = re.compile(r"\b(escape room|bowling|arcade|board game|laser ?tag|trampoline|rage room|gamers? lounge|gaming)\b", re.I)
 
 _FOOD = {"restaurant", "cafe", "coffee_shop", "bakery", "bar", "food_court", "tea_house", "dessert_shop",
          "ice_cream_shop", "meal_takeaway", "fast_food_restaurant", "pub"}
@@ -261,8 +262,8 @@ def reach(minutes: int) -> int:
 
 def drive_reach(minutes: int) -> tuple:
     """A scenic drive: how far out it goes, and how far the town is left behind."""
-    return (10_000, 2_000) if minutes <= 60 else (20_000, 4_000) if minutes <= 180 else \
-        (35_000, 7_000) if minutes <= 360 else (50_000, 8_000)
+    # The client's prompt: never beyond 15 km, Scenic Drive too (2026-12-22).
+    return (10_000, 2_000) if minutes <= 60 else (RADIUS_M, 4_000) if minutes <= 180 else (RADIUS_M, 5_000)
 
 
 def stop_range(minutes: int, drive: bool = False) -> tuple:
@@ -613,7 +614,7 @@ async def collect_drive(*, lat: float, lng: float, minutes: int, near: bool, low
     stop on the best side. None when there is no drive to make here."""
     far, hole = drive_reach(minutes)
     if near:
-        far, hole = min(far, 20_000), min(hole, 4_000)
+        far, hole = min(far, 12_000), min(hole, 4_000)
     (fy, fx), (hy, hx) = _degrees(far, lat), _degrees(hole, lat)
     sides = [(lat - fy, lng - fx, lat + fy, lng - hx), (lat - fy, lng + hx, lat + fy, lng + fx),
              (lat + hy, lng - hx, lat + fy, lng + hx), (lat - fy, lng - hx, lat - hy, lng + hx)]
@@ -634,7 +635,7 @@ async def collect_drive(*, lat: float, lng: float, minutes: int, near: bool, low
     until = now + timedelta(minutes=minutes)
     sunset = sunset_local(lat, lng, now, offset)
     sights = {p.google_id: p for p in _group(home(raws), view, lat, lng, now, low)
-              if hole <= p.distance_m <= far * 1.1 and p.rating >= MIN_RATING and open_span(p, now, until)}
+              if hole <= p.distance_m <= far and p.rating >= MIN_RATING and open_span(p, now, until)}
     for least in (MIN_REVIEWS, MIN_REVIEWS_GEMS):
         way = one_direction([p for p in sights.values() if p.reviews >= least], lat, lng, far)
         if len(way) >= 3:
@@ -648,7 +649,7 @@ async def collect_drive(*, lat: float, lng: float, minutes: int, near: bool, low
     more = await asyncio.gather(*(_search_box(q, box, api_key) for q in asked), return_exceptions=True)
     groups = [way] + [[p for p in _group(home(g), q, lat, lng, now, low) if p.is_food or p.is_sight]
                       for q, g in zip(asked, more) if not isinstance(g, BaseException)]
-    places = shortlist(groups, start=now, end=until, sunset=sunset, radius_m=int(far * 1.6), wet=False, per_km=0.1)
+    places = shortlist(groups, start=now, end=until, sunset=sunset, radius_m=far, wet=False, per_km=0.1)
     if sum(not p.is_food for p in places) < 3:
         return None
     return Research(now, until, minutes, sunset, weather, places, sunset_local(lat, lng, now, offset, rise=True), True)
@@ -877,14 +878,57 @@ async def plan_route(stops: list, r: Research, lat: float, lng: float, key: str)
     if r.drive:
         return await _real_drive(stops, r, start, key)
     legs = await route_legs(points(stops), key)
+    asked = 1
     while stops:
         times, bad = schedule(stops, legs, r)
         if bad is None:
             return stops, legs, times
         stops.pop(bad)
         pts = points(stops)
-        legs = legs[:bad] + [estimate_leg(a, b) for a, b in list(zip(pts, pts[1:]))[bad:]]
+        if asked < 3 and stops:
+            # Google again: our own guess said 7 km where the road is 15 (Aluva, 2026-12-22).
+            legs, asked = await route_legs(pts, key), asked + 1
+        else:
+            legs = legs[:bad] + [estimate_leg(a, b) for a, b in list(zip(pts, pts[1:]))[bad:]]
     return [], [], []
+
+
+def spread_limits(minutes: int) -> tuple:
+    """Longest hop between two stops, and all the hops together, in km of road,
+    so a plan is not 41 km of driving in Aluva (2026-12-22). Getting to the
+    first stop is not counted: where the good places are is not up to us."""
+    return (2, 4) if minutes <= 60 else (6, 12) if minutes <= 180 else (8, 20) if minutes <= 360 else (10, 30)
+
+
+def fewest_stops(minutes: int) -> int:
+    return 1 if minutes <= 60 else 2 if minutes <= 180 else 3
+
+
+def spread(stops: list, r: Research, start: tuple) -> tuple:
+    """(order, longest hop between stops, all hops between stops) in km of road,
+    by our estimate, for the best order of these stops."""
+    order = best_order(list(stops), start, r)
+    pts = [(p.lat, p.lng) for p, _ in order]
+    hops = [estimate_leg(a, b)["m"] / 1000 for a, b in zip(pts, pts[1:])]
+    return order, max(hops or [0]), sum(hops)
+
+
+AREA_M = 2_500
+
+
+def areas(places: list) -> dict:
+    """Places a few minutes from each other share an area: {place id: "A"}.
+    The busiest spot leads each area, its neighbours join it."""
+    left = [p for p in places]
+    out, letter = {}, 0
+    while left:
+        lead = max(left, key=lambda p: sum(metres(p.lat, p.lng, q.lat, q.lng) <= AREA_M for q in left))
+        name = chr(65 + letter) if letter < 26 else f"Z{letter}"
+        for q in [q for q in left if metres(lead.lat, lead.lng, q.lat, q.lng) <= AREA_M]:
+            out[q.id] = name
+            left.remove(q)
+        letter += 1
+    return out
 
 
 MAX_DRIVING = 0.6           # of the time; the rest is for looking

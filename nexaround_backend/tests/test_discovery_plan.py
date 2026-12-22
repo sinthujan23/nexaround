@@ -121,7 +121,7 @@ def test_the_page_has_only_real_places_and_links():
     a = _answer(backups=[{"situation": "rain", "id": "P2", "why": "x"}, {"situation": "closure", "id": "P77", "why": "x"}])
     legs, times = [{"mode": "walk", "min": 5, "m": 400, "estimate": True}], [(NOW, 60)]
     page = W.render(a, r, [(p, 60)], legs, times, links=True)
-    assert "### **Stop 1: [[Tate]]**" in page and "(https://maps.google.com/?cid=1)" in page
+    assert "### **Stop 1: Tate**" in page and "(https://www.google.com/maps/search/?api=1&query=51.500000,-0.120000&query_place_id=P1)" in page
     assert "fake.example" not in page and "[[Fake" not in page and "P9" not in page
     assert "Backup Plan" not in page          # a park is no rain backup, P77 does not exist
     plain = W.render(a, r, [(p, 60)], legs, times, links=False)
@@ -321,8 +321,8 @@ def _drive(monkeypatch, sights, minutes=300, country="PT", **kw):
 
     async def search(q, box, key):
         asked.append(q)
-        pool = sights if "viewpoint" in q else [_raw("Palace", 38.79, -9.42, "museum")] if "attraction" in q \
-            else [_raw("Cafe", 38.78, -9.45, "cafe")]
+        pool = sights if "viewpoint" in q else [_raw("Palace", 38.73, -9.28, "museum")] if "attraction" in q \
+            else [_raw("Cafe", 38.74, -9.27, "cafe")]
         return [p for p in pool if box[0] <= p["location"]["latitude"] <= box[2] and box[1] <= p["location"]["longitude"] <= box[3]]
     monkeypatch.setattr(R, "_search_box", search)
     guess = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -331,7 +331,7 @@ def _drive(monkeypatch, sights, minutes=300, country="PT", **kw):
     return r, asked
 
 
-WEST = [_raw("Roca", 38.78, -9.498, reviews=72000), _raw("Boca", 38.69, -9.43, reviews=52000), _raw("Azenhas", 38.84, -9.46)]
+WEST = [_raw("Roca", 38.73, -9.26, reviews=72000), _raw("Boca", 38.70, -9.25, reviews=52000), _raw("Azenhas", 38.76, -9.27)]
 
 
 def _daylight(monkeypatch):
@@ -340,7 +340,7 @@ def _daylight(monkeypatch):
 
 def test_a_drive_leaves_town_and_goes_one_way(monkeypatch):
     _daylight(monkeypatch)
-    r, asked = _drive(monkeypatch, WEST + [_raw("City park", 38.725, -9.14), _raw("East view", 38.72, -8.85)])
+    r, asked = _drive(monkeypatch, WEST + [_raw("City park", 38.725, -9.14), _raw("East view", 38.72, -8.95)])
     names = {p.name for p in r.places}
     assert r.drive and {"Roca", "Boca", "Azenhas", "Palace", "Cafe"} == names
     assert len(asked) == 6                    # no dearer than the usual plan
@@ -357,9 +357,9 @@ def test_a_shop_is_no_reason_to_drive(monkeypatch):
 
 def test_a_drive_stays_in_the_country(monkeypatch):
     _daylight(monkeypatch)
-    abroad = [_raw(f"Abroad {i}", 38.72 + i / 50, -8.85, reviews=90000, country="ES") for i in range(4)]
+    abroad = [_raw(f"Abroad {i}", 38.72 + i / 100, -9.02, reviews=90000, country="ES") for i in range(4)]
     for country in ("PT", None):
-        r, _ = _drive(monkeypatch, WEST + abroad + [_raw("Near", 38.72, -9.23)], country=country)
+        r, _ = _drive(monkeypatch, WEST + abroad + [_raw("Near", 38.72, -9.17)], country=country)
         assert r and not any("Abroad" in p.name for p in r.places)
     assert _drive(monkeypatch, abroad)[0] is None
 
@@ -536,7 +536,9 @@ def test_the_rain_backup_is_a_known_place_not_the_nearest_door():
     (("museum",), "Mani Bhavan", "Museums and cultural discovery"), (("art_museum",), "NGMA", "Art and galleries"),
     (("cafe",), "Banyan Tree Cafe", R.FOOD_KIND), (("cafe",), "Board Game Cafe Dice", "Community and social experiences"),
     (("store",), "Clay Pottery Workshop", "Workshops and creative activities"), (("bowling_alley",), "Strike", "Gaming and interactive entertainment"),
-    (("scenic_spot",), "Marine Drive", "Scenic viewpoints and waterfronts"), (("odd_place", "park"), "Odd", "Nature and greenery"),
+    (("scenic_spot",), "Marine Drive", "Scenic viewpoints and waterfronts"),
+    (("tourist_attraction",), "LASERTAG KOCHI", "Gaming and interactive entertainment"),
+    (("go_karting_venue", "race_course"), "Speedway Kochi", "Adventure and physical activities"), (("odd_place", "park"), "Odd", "Nature and greenery"),
     (("odd_place",), "Odd", R.SIGHTS), (("tourist_attraction", "bowling_alley", "bar", "store"), "King Street Wharf", R.SIGHTS),
     (("tourist_attraction", "museum"), "Beco do Batman", "Museums and cultural discovery")])
 def test_every_place_has_an_experience_category(types, name, kind):
@@ -608,12 +610,12 @@ def test_the_new_layout_and_the_website():
     times = [(NOW, 60), (NOW + timedelta(hours=1), 25)]
     plain = W.render(_ans("P1", "P2"), r, [(tate, 60), (fish, 25)], legs, times, links=False, food_stop=True)
     assert "## Your Experience Mix\n\n* Museums and cultural discovery\n* Quick food stop" in plain
-    assert "* **Official Website:** tate.org.uk" in plain and "instagram.com/fishplace" in plain and "http" not in plain
+    assert "* **Official Website:** tate.org.uk" in plain and "instagram" not in plain and "http" not in plain
     assert "* **Food Specialty:** Seafood restaurant (Google Maps category)" in plain and "Why This Stop:** W" in plain
     assert "* **Research Sources:** Google Maps listing (name, address, hours, category), official website" in plain
     assert "Recommended Food Break:** 25 min" in plain
     linked = W.render(_ans("P1", "P2"), r, [(tate, 60), (fish, 25)], legs, times, links=True, food_stop=True)
-    assert "[tate.org.uk](https://www.tate.org.uk/visit?utm=x)" in linked and "[Open in Google Maps](https://maps.google.com/?cid=1)" in linked
+    assert "[tate.org.uk](https://www.tate.org.uk/visit?utm=x)" in linked and "[Open in Google Maps](https://www.google.com/maps/search/?api=1&query=51.500000,-0.120000&query_place_id=P1)" in linked
     none = W.render(_ans("P1"), r, [(tate, 60)], legs[:1], times[:1], links=False, food_stop=True)
     assert "could not find a checked place to eat" in none
 
@@ -637,3 +639,81 @@ def test_two_attractions_are_not_one_kind_and_a_bar_is_no_specialty():
     assert len(W.keep_different([(eye, 45), (square, 45)], "Explore", False)) == 2
     assert W._specialty(place("P3", "Kala Ghoda Cafe", types=("cafe", "wine_bar", "breakfast_restaurant", "bar"))) == ""
     assert W._specialty(place("P4", "Fish", types=("seafood_restaurant",))) == "Seafood restaurant"
+
+
+
+# ── Aluva feedback (2026-12-22): 15 km, Google's distances, close stops, no social pages ──
+
+def test_a_drive_stays_within_15_km():
+    assert all(R.drive_reach(m)[0] <= 15_000 for m in (45, 60, 180, 300, 600))
+
+
+def test_google_is_asked_again_after_a_stop_is_dropped(monkeypatch):
+    late = place("P2", "Closes soon", lng=-0.10, hours=[(NOW, NOW + timedelta(minutes=40))])
+    ok = place("P1", "Open", lng=-0.11)
+    r = research([ok, late])
+    asked = []
+
+    async def route(points, key, drive=False):
+        asked.append(points)
+        return [{"mode": "drive", "min": 30, "m": 15000, "estimate": False}] * (len(points) - 1)
+    monkeypatch.setattr(R, "route_legs", route)
+    monkeypatch.setattr(R, "plan_route", R.plan_route)
+    monkeypatch.setattr(R, "best_order", lambda stops, start, r: list(stops))
+    # Our estimate says both fit; Google's real road makes the second one too late.
+    monkeypatch.setattr(R, "schedule", lambda stops, legs, r, real=R.schedule: (
+        real(stops, legs, r)[0], None if legs[0]["estimate"] else next((i for i, (p, _) in enumerate(stops) if p is late), None)))
+    stops, legs, _ = asyncio.run(R.plan_route([(late, 30), (ok, 30)], r, 51.5, -0.12, "k"))
+    assert [p.name for p, _ in stops] == ["Open"] and len(asked) == 2 and legs[0]["m"] == 15000 and not legs[0]["estimate"]
+
+
+ALUVA = (10.1076, 76.3516)
+
+
+def _at(pid, name, km_south, km_west, types=("museum",)):
+    p = R.Place(pid, name, ALUVA[0] - km_south / 111.32, ALUVA[1] - km_west / 109.6, 0, list(types))
+    p.distance_m, p.id = R.metres(*ALUVA, p.lat, p.lng), pid
+    return p
+
+
+def test_stops_far_apart_are_asked_again_then_dropped():
+    park, museum = _at("P1", "Science Park", 5, 1, ("park",)), _at("P2", "Kerala Museum", 9, 3)
+    food, lake = _at("P3", "Puttu Kada", 10, 8, ("restaurant",)), _at("P4", "Lake View", 4, 10, ("scenic_spot",))
+    r = research([park, museum, food, lake], minutes=300)
+    chosen, problems = W.pick(_ans("P1", "P2", "P3", "P4"), r, "Surprise Me", ALUVA)
+    assert any("too far apart" in x for x in problems)
+    kept = W.keep_close(chosen, r, ALUVA, True)
+    assert len(kept) == 3 and any(p.is_food for p, _ in kept)          # never fewer than 3 on a long plan
+    near = [_at("P1", "A", 1, 0, ("park",)), _at("P2", "B", 2, 0), _at("P3", "C", 3, 0, ("cafe",))]
+    assert not W.pick(_ans("P1", "P2", "P3"), research(near, minutes=300), "Explore", ALUVA)[1]
+
+
+def test_social_pages_are_no_website_and_names_open_google_maps():
+    puttu = place("P1", "George Chettan's Puttu Kada", types=("restaurant",), website="https://instagram.com/boneyg82?igshid=x",
+                  maps_url="https://maps.google.com/?cid=7")
+    museum = place("P2", "Museum", types=("museum",), maps_url="https://maps.google.com/?cid=8")
+    r = research([puttu, museum])
+    a = _ans("P1")
+    a["backups"] = [{"situation": "rain", "id": "P2", "why": "Indoors."}]
+    legs, times = [R.estimate_leg((51.5, -0.12), (51.51, -0.12))], [(NOW, 30)]
+    for links in (True, False):
+        page = W.render(a, r, [(puttu, 30)], legs, times, links=links)
+        assert "instagram" not in page and "Official Website" not in page and "official website" not in page
+    linked = W.render(a, r, [(puttu, 30)], legs, times, links=True)
+    assert "### **Stop 1: George Chettan's Puttu Kada**" in linked and "[[" not in linked
+    assert "[Museum](https://www.google.com/maps/search/?api=1&query=51.500000,-0.120000&query_place_id=P2)" in linked
+
+
+def test_map_links_carry_the_position_for_our_own_map():
+    p = place("ChIJabc", "Kerala Museum", lat=10.0277891, lng=76.3087012)
+    assert W._map_url(p) == "https://www.google.com/maps/search/?api=1&query=10.027789,76.308701&query_place_id=ChIJabc"
+    assert W._map_url(place("", "No id", lat=1.5, lng=2.25)).endswith("query=1.500000,2.250000")
+
+
+def test_places_near_each_other_share_an_area():
+    a, b, c = _at("P1", "A", 10, 3), _at("P2", "B", 10.5, 3.5), _at("P3", "C", 4, -6)
+    zones = R.areas([a, b, c])
+    assert zones["P1"] == zones["P2"] != zones["P3"]
+    text = W.build_prompt(research([a, b, c]), lat=ALUVA[0], lng=ALUVA[1], location="Aluva", mood="Bored", mode="Explore",
+                          companions="Solo", time_available="5 Hours")
+    assert "## AREAS" in text and f"| area {zones['P1']}" in text and "Area " in text

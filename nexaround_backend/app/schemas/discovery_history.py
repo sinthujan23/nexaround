@@ -38,4 +38,7 @@ class DiscoveryGenerateRequest(BaseModel):
     # Apps that can open web links ask for them (Google Maps, official website);
     # older apps get the website as text.
     links: bool = False
+    # Apps that show the plan on screen wait for it in the same request; older
+    # apps get 202 and a push notification when it is ready.
+    wait: bool = False
 

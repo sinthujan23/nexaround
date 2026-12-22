@@ -1,7 +1,8 @@
+import asyncio
 import uuid
 import logging
-from typing import List
-from fastapi import APIRouter, Depends, status, BackgroundTasks
+from typing import Awaitable, Callable, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, BackgroundTasks
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db, async_session
@@ -72,28 +73,68 @@ async def get_discovery_history(
     return await repo.get_by_user(current_user.id)
 
 
+# Plans still being made for apps that wait on screen: kept so a plan whose
+# app went away finishes (and is pushed) instead of being garbage-collected.
+_waiting: set = set()
+
+
 @router.post("/generate", status_code=status.HTTP_202_ACCEPTED)
 async def generate_discovery(
     data: DiscoveryGenerateRequest,
     background_tasks: BackgroundTasks,
+    request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Kick off backend Gemini discovery generation asynchronously."""
+    """Make a Discovery plan.
+
+    Older apps: 202 now, the plan comes later by push notification.
+    Apps that send wait=true: the plan comes back in this response (200), and
+    a push is sent only if the app stopped waiting before it was ready.
+    """
     # Explorer: 3 a month. Raises 429 plan_limit, like Odyssey and Neva.
     await plan_service.check_discover(current_user.id)
-    background_tasks.add_task(
-        _run_discovery_generation,
-        user_id=current_user.id,
-        data=data,
-    )
-    return {"status": "generating"}
+    if not data.wait:
+        background_tasks.add_task(
+            _run_discovery_generation,
+            user_id=current_user.id,
+            data=data,
+        )
+        return {"status": "generating"}
+
+    gave_up = False
+
+    async def app_left() -> bool:
+        if gave_up:
+            return True
+        try:
+            return await request.is_disconnected()
+        except Exception:
+            return True
+
+    job = asyncio.create_task(_run_discovery_generation(user_id=current_user.id, data=data, push_if=app_left))
+    _waiting.add(job)
+    job.add_done_callback(_waiting.discard)
+    try:
+        made = await asyncio.shield(job)
+    except asyncio.CancelledError:
+        gave_up = True          # the app went away: the plan finishes and is pushed
+        raise
+    if made is None:
+        raise HTTPException(status_code=502, detail="Could not make a plan, please try again")
+    response.status_code = status.HTTP_200_OK
+    plan_id, text = made
+    return {"status": "ready", "id": plan_id, "location": data.location, "mode": data.mode,
+            "mood": data.mood, "result": text}
 
 
 async def _run_discovery_generation(
     user_id: uuid.UUID,
     data: DiscoveryGenerateRequest,
-) -> None:
+    push_if: Optional[Callable[[], Awaitable[bool]]] = None,
+) -> Optional[tuple]:
+    """Make, save and (unless push_if says no) push the plan; (id, text) or None."""
     async with async_session() as db:
         repo = DiscoveryHistoryRepository(db)
 
@@ -101,8 +142,9 @@ async def _run_discovery_generation(
         api_key = await SettingsService(db).get_setting("gemini_api_key")
         if not api_key:
             logger.error("Discovery generation skipped: gemini_api_key not configured")
-            return
+            return None
 
+        made = None
         try:
             # 1. Real places, hours and routes first; the AI chooses and writes.
             google_key = await SettingsService(db).get_setting("google_maps_api_key")
@@ -136,8 +178,11 @@ async def _run_discovery_generation(
                 result=clean_response,
             )
             saved_item = await repo.create(item)
+            made = (str(saved_item.id), clean_response)
 
-            # 3. Notify user via push notification
+            # 3. Notify user via push notification, unless the app is showing it
+            if push_if is not None and not await push_if():
+                return made
             user_result = await db.execute(
                 select(User).where(User.id == user_id)
             )
@@ -165,6 +210,8 @@ async def _run_discovery_generation(
                     )
                 else:
                     logger.warning(f"Discovery ready but user {user_id} has no device tokens")
+            return made
         except Exception as e:
             logger.error(f"Discovery generation failed for user {user_id}: {e}", exc_info=True)
+            return made
 

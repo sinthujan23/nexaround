@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
@@ -6,8 +7,11 @@ import 'package:nexaround_app/app/theme/app_colors.dart';
 import 'package:nexaround_app/core/services/cache_service.dart';
 import 'package:nexaround_app/core/services/discovery_history_service.dart';
 import 'package:nexaround_app/features/living_map/presentation/widgets/location_search_modal.dart';
+import 'package:nexaround_app/features/living_map/presentation/widgets/discovery_stop_cards.dart';
+import 'package:nexaround_app/features/living_map/presentation/pages/smart_tourism_map_page.dart';
 import 'package:nexaround_app/core/constants/api_constants.dart';
 import 'package:nexaround_app/core/network/api_client.dart';
+import 'package:nexaround_app/core/services/plan_service.dart';
 
 enum SheetState { input, loading, result }
 
@@ -434,28 +438,8 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
                 ),
                 const SizedBox(height: 18),
 
-                // Markdown Itinerary Card
-                Container(
-                  padding: const EdgeInsets.all(22),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(22),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.04),
-                        blurRadius: 20,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                    border: Border.all(color: AppColors.border, width: 1.0),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _buildParsedResult(_aiResult),
-                    ],
-                  ),
-                ),
+                // Plan: intro, stop cards (design E3), then the rest
+                ..._buildPlanBody(_aiResult),
                 const SizedBox(height: 24),
 
                 // Action Buttons
@@ -483,23 +467,116 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
     ).animate().fadeIn(duration: 250.ms);
   }
 
-  Widget _buildParsedResult(String text) {
-    // Strip out Estimated Cost / Budget lines completely
-    String cleanedText = text
+  /// The plan text as Markdown: no cost lines, and place names as plain text
+  /// (each stop has its own Google Maps button, so a name no longer opens the
+  /// in-app map, client 2026-12-22).
+  String _cleanPlan(String text) {
+    final cleanedText = text
         .replaceAll(RegExp(r'^\s*[*•-]\s*\*\*Estimated Cost:\*\*.*$', multiLine: true), '')
         .replaceAll(RegExp(r'^\s*[*•-]\s*Estimated Cost:.*$', multiLine: true, caseSensitive: false), '')
         .replaceAll(RegExp(r'\|\s*💰\s*Estimated Budget[^|\n]*', caseSensitive: false), '')
         .replaceAll(RegExp(r'\n{3,}', multiLine: true), '\n\n');
-
-    final markdownText = cleanedText.replaceAllMapped(
-      RegExp(r'\[\[(.*?)\]\]'), 
-      (match) {
-        final placeName = match.group(1) ?? '';
-        final encodedPlace = Uri.encodeComponent(placeName);
-        return '[$placeName](place:$encodedPlace)';
-      }
+    return cleanedText.replaceAllMapped(
+      RegExp(r'\[\[(.*?)\]\]'),
+      (match) => match.group(1) ?? '',
     );
+  }
 
+  /// Links in a plan. Map links open on our own smart map (it can switch to
+  /// our in-app Google map), so the user stays in the app (2026-12-22).
+  /// Websites open in the browser.
+  void _openLink(String href, [String? name]) {
+    if (_isMapLink(href)) {
+      _openOnOurMap(href, name);
+      return;
+    }
+    if (href.startsWith('https://') || href.startsWith('http://')) {
+      final uri = Uri.tryParse(href);
+      if (uri != null) launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  static final _mapLink =
+      RegExp(r'^https?://(www\.)?(google\.[a-z.]+/maps|maps\.google\.[a-z.]+|maps\.app\.goo\.gl)', caseSensitive: false);
+  static final _mapPosition = RegExp(r'[?&]query=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)');
+
+  bool _isMapLink(String href) => _mapLink.hasMatch(href);
+
+  void _openOnOurMap(String href, String? name) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastPlaceTapEpoch < 1200) return;
+    _lastPlaceTapEpoch = now;
+
+    final place = (name == null || name.startsWith('Open in')) ? null : name;
+    final m = _mapPosition.firstMatch(Uri.decodeFull(href));
+    final lat = m == null ? null : double.tryParse(m.group(1)!);
+    final lng = m == null ? null : double.tryParse(m.group(2)!);
+    if (lat != null && lng != null) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => SmartTourismMapPage(initialLat: lat, initialLng: lng, destinationName: place),
+        ),
+      );
+      return;
+    }
+    // Older plans have no position in the link: find the place by name, as before.
+    if (place != null && widget.onPlaceSelected != null) widget.onPlaceSelected!(place);
+  }
+
+  Widget _planCard(Widget child) {
+    return Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 20,
+            offset: const Offset(0, 4),
+          ),
+        ],
+        border: Border.all(color: AppColors.border, width: 1.0),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [child],
+      ),
+    );
+  }
+
+  /// Stops as cards (design E3) when the plan has the server's stop blocks;
+  /// any other plan (older history items) is shown as Markdown, as before.
+  List<Widget> _buildPlanBody(String text) {
+    final markdown = _cleanPlan(text);
+    final parts = parseDiscoveryPlan(markdown);
+    if (parts == null) {
+      return [_planCard(_buildParsedResult(markdown))];
+    }
+    return [
+      if (parts.before.isNotEmpty) ...[
+        _planCard(_buildParsedResult(parts.before)),
+        const SizedBox(height: 22),
+      ],
+      const Padding(
+        padding: EdgeInsets.only(left: 4, bottom: 4),
+        child: Text(
+          'Your Journey',
+          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: AppColors.textPrimary, letterSpacing: -0.3),
+        ),
+      ),
+      for (final stop in parts.stops) ...[
+        DiscoveryTravelPill(stop: stop),
+        DiscoveryStopCard(stop: stop, onOpenLink: _openLink),
+      ],
+      if (parts.after.isNotEmpty) ...[
+        const SizedBox(height: 22),
+        _planCard(_buildParsedResult(parts.after)),
+      ],
+    ];
+  }
+
+  Widget _buildParsedResult(String markdownText) {
     return MarkdownBody(
       data: markdownText,
       styleSheet: MarkdownStyleSheet(
@@ -518,8 +595,7 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
       ),
       onTapLink: (text, href, title) {
         if (href != null && (href.startsWith('https://') || href.startsWith('http://'))) {
-          final uri = Uri.tryParse(href);
-          if (uri != null) launchUrl(uri, mode: LaunchMode.externalApplication);
+          _openLink(href, text);
           return;
         }
         if (href != null && href.startsWith('place:')) {
@@ -539,9 +615,12 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
 
   int _lastPlaceTapEpoch = 0;
 
+  /// Makes the plan and shows it on this screen while the user waits (a plan
+  /// takes about 5–10 s), so they can try a few options in a row (client,
+  /// 2026-12-22). If it takes too long or the sheet was closed, the plan
+  /// comes the old way: banner and push notification.
   Future<void> _submitToGemini() async {
     final scaffoldMessenger = ScaffoldMessenger.of(context);
-    final nav = Navigator.of(context);
 
     final currentLoc = _currentLocationName;
     final currentLat = _currentLatitude;
@@ -553,18 +632,25 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
     final currentWeather = _selectedWeather;
     final formattedTime = TimeOfDay.now().format(context);
 
-    // Show immediate feedback and close the sheet
-    scaffoldMessenger.showSnackBar(
-      SnackBar(
-        content: const Text('Neva is crafting your itinerary in the background. We\'ll notify you when it\'s ready!'),
-        backgroundColor: AppColors.brandGreen,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-    );
-    
-    CacheService.isDiscoveringNotifier.value = true;
-    nav.pop();
+    void snack(String text, Color color) {
+      scaffoldMessenger.showSnackBar(
+        SnackBar(
+          content: Text(text),
+          backgroundColor: color,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+      );
+    }
+
+    // Too slow: the server finishes it and sends a push, as before.
+    void comeBackLater() {
+      CacheService.isDiscoveringNotifier.value = true;
+      snack('Neva is still working on your plan. We\'ll notify you when it\'s ready!', AppColors.brandGreen);
+      if (mounted) Navigator.of(context).pop();
+    }
+
+    setState(() => _sheetState = SheetState.loading);
 
     try {
       final response = await ApiClient.instance.post(
@@ -581,24 +667,44 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
           'time_of_day': formattedTime,
           // This version opens Google Maps and website links in the plan.
           'links': true,
+          // ...and shows the plan here instead of waiting for a push.
+          'wait': true,
         },
+        options: Options(receiveTimeout: const Duration(seconds: 75)),
       );
 
-      if (response.statusCode != 202) {
+      final data = response.data;
+      if (response.statusCode == 202) {
+        comeBackLater(); // a server that does not wait yet
+        return;
+      }
+      if (data is! Map || data['result'] is! String) {
         throw Exception('Server returned status: ${response.statusCode}');
       }
+      final text = data['result'] as String;
+      if (!mounted) {
+        // The sheet was closed while Neva worked: show the ready banner.
+        CacheService.discoveryResultNotifier.value = text;
+        return;
+      }
+      setState(() {
+        _aiResult = text;
+        _planLocationName = currentLoc;
+        _sheetState = SheetState.result;
+      });
     } catch (e) {
-      CacheService.isDiscoveringNotifier.value = false;
-      CacheService.discoveryResultNotifier.value = null; // Do NOT contaminate plan result with error string
-      
-      scaffoldMessenger.showSnackBar(
-        SnackBar(
-          content: const Text('Oops! Neva encountered an error. Please try again.'),
-          backgroundColor: AppColors.error,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        ),
-      );
+      if (PlanService.isPlanLimit(e)) {
+        // The plan-limit message is shown app-wide by ApiClient.
+        if (mounted) setState(() => _sheetState = SheetState.input);
+        return;
+      }
+      if (e is DioException &&
+          (e.type == DioExceptionType.receiveTimeout || e.response?.statusCode == 504)) {
+        comeBackLater();
+        return;
+      }
+      snack('Oops! Neva encountered an error. Please try again.', AppColors.error);
+      if (mounted) setState(() => _sheetState = SheetState.input);
     }
   }
 

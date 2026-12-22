@@ -165,7 +165,7 @@ Mood + diversity examples (flexible): Bored: interactive gaming, distinctive foo
 
 Choose {stops} stops, in the order they should be visited. Begin with the experience that best matches the mood, introduce variety as the itinerary goes on, balance active and relaxing experiences, and avoid backtracking. For every place ask: would a thoughtful local friend send THIS person there, feeling like this? Leave out anything that would not pass, even when it is near.
 
-- Group nearby places together. Each line gives the direction and distance from the start.
+- Group nearby places together: keep to one area, or to neighbouring areas (see AREAS). Each line gives the direction and distance from the start, and its area.
 - Look at the opening hours and the local time: a place must be open when the user would get there. Outdoor places belong before sunset.
 - `minutes` is a realistic visit length. Leave time for travel between stops.
 - The server works out arrival times, travel times, opening status, addresses and links. Do NOT write clock times, travel times, distances, opening hours, addresses, ratings, links or prices in your text.
@@ -230,6 +230,8 @@ NexAround — Discover More. Feel More. Live Around.
 
 {places}
 
+{areas}
+
 ## BEFORE YOU ANSWER
 
 Check each point and correct the plan first.
@@ -240,5 +242,6 @@ Check each point and correct the plan first.
 4. Each one is a place a thoughtful friend would choose for someone feeling {mood}, in {mode} mode, with: {companions}.
 5. Every sentence is supported by the place's line. No place is called quiet, peaceful, calm or tranquil, and none is called indoor unless its line says "indoors".
 6. No clock times, distances, hours, prices or links in the text.
-7. `experience` and `unique` say something specific about that place. A sentence that would fit any place is not good enough.
+7. All stops are in one area or in neighbouring areas.
+8. `experience` and `unique` say something specific about that place. A sentence that would fit any place is not good enough.
 {retry}

@@ -112,8 +112,29 @@ def _food_check(r: R.Research, mode: str) -> str:
     return "" if _food_quest(mode) else "At most one stop is a place to eat or drink."
 
 
+def _areas_text(r: R.Research, zones: dict, lat: float, lng: float) -> str:
+    """Where each area is, and how far apart the areas are."""
+    hop, _ = R.spread_limits(r.minutes)
+    groups: dict = {}
+    for p in r.places:
+        groups.setdefault(zones[p.id], []).append(p)
+    centre = {z: (sum(p.lat for p in ps) / len(ps), sum(p.lng for p in ps) / len(ps)) for z, ps in groups.items()}
+    lines = ["## AREAS", "",
+             f"Places in one area are a few minutes from each other. Choose all stops from one area, or from areas "
+             f"less than about {hop} km apart, so the user does not spend the day in traffic. Prefer the area nearest "
+             f"to the start when the places there are as good.", ""]
+    for z, ps in groups.items():
+        far = R.metres(lat, lng, *centre[z]) / 1000
+        near = sorted((R.metres(*centre[z], *centre[o]) / 1000, o) for o in groups if o != z)
+        close = ", ".join(f"{o} {km:.0f} km" for km, o in near if km <= hop * 1.5) or "none"
+        lines.append(f"- Area {z}: {far:.0f} km from the start, {len(ps)} places ({', '.join(p.id for p in ps)}); "
+                     f"areas near it: {close}")
+    return "\n".join(lines)
+
+
 def build_prompt(r: R.Research, *, lat: float, lng: float, location: str, mood: str, mode: str,
                  companions: str, time_available: str, retry: str = "") -> str:
+    zones = R.areas(r.places)
     values = {
         "location": location, "now": r.now.strftime("%A %d %B %Y, ") + R.clock(r.now),
         "weather": r.weather.text + (" (the user wants indoor places only; do not say that it rains unless it does)" if R.indoors_only(mode)
@@ -133,7 +154,9 @@ def build_prompt(r: R.Research, *, lat: float, lng: float, location: str, mood: 
         "food_quest_rule": (" In Food Quest several food stops are fine, each a different kind of food or drink."
                             if _food_quest(mode) else ""),
         "retry": retry,
-        "places": "\n".join(R.describe(p, lat, lng, r.now, r.until) + _beside(p, r) for p in r.places),
+        "places": "\n".join(R.describe(p, lat, lng, r.now, r.until) + _beside(p, r)
+                            + (f" | area {zones[p.id]}" if not r.drive else "") for p in r.places),
+        "areas": "" if r.drive else _areas_text(r, zones, lat, lng),
     }
     return re.sub(r"\{(\w+)\}", lambda m: str(values.get(m.group(1), m.group(0))),
                   _PROMPT.read_text(encoding="utf-8"))
@@ -224,7 +247,32 @@ def _rain_proof(p: Optional[R.Place], used: set) -> bool:
     return bool(p) and p.id not in used and (p.is_indoor or p.is_food and "rooftop" not in f"{p.name} {p.summary}".lower())
 
 
-_SOCIAL = {"instagram.com", "facebook.com", "m.facebook.com", "tiktok.com", "x.com", "twitter.com", "linktr.ee"}
+_SOCIAL = {"instagram.com", "facebook.com", "m.facebook.com", "fb.com", "tiktok.com", "x.com", "twitter.com", "linktr.ee",
+           "wa.me", "api.whatsapp.com", "youtube.com", "linkedin.com", "threads.net", "t.me", "pinterest.com"}
+
+
+def _social(url: str) -> bool:
+    """A social page is someone's profile, not an official website (client, 2026-12-22)."""
+    from urllib.parse import urlparse
+    return (urlparse(url).hostname or "").removeprefix("www.") in _SOCIAL
+
+
+def _name(p: R.Place, links: bool, title: bool = False) -> str:
+    """Older apps open [[Name]] on our own map. Apps with links get Google Maps
+    instead: a stop's title is plain (its Google Maps line is just below), any
+    other place opens in Google Maps (client, 2026-12-22)."""
+    if not links:
+        return f"[[{p.name}]]"
+    clean = p.name.replace("[", "(").replace("]", ")")
+    return clean if title else f"[{clean}]({_map_url(p)})"
+
+
+def _map_url(p: R.Place) -> str:
+    """A Google Maps link that carries the place's position: the app opens it on
+    our own map, so the user stays in the app (2026-12-22); anywhere else it
+    still opens Google Maps at the place."""
+    url = f"https://www.google.com/maps/search/?api=1&query={p.lat:.6f},{p.lng:.6f}"
+    return url + (f"&query_place_id={p.google_id}" if p.google_id else "")
 
 
 def _site_name(url: str) -> str:
@@ -258,7 +306,7 @@ def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, link
     out += ["", "## Your Journey", ""]
     for i, ((p, _), leg, (arrive, stay)) in enumerate(zip(stops, legs, times), 1):
         s = texts[p.id]
-        out += [f"### **Stop {i}: {'🍽️ ' if p is quick else ''}[[{p.name}]]**",
+        out += [f"### **Stop {i}: {'🍽️ ' if p is quick else ''}{_name(p, links, title=True)}**",
                 f"* **Arrival:** {R.clock(arrive)}",
                 f"* **Time to Spend:** {_took(stay)}",
                 f"* **Travel from {'Start' if i == 1 else 'Previous Stop'}:** {_leg(leg)}",
@@ -275,13 +323,13 @@ def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, link
         food = by_id.get(s.get("food_id"))
         if food and food.is_food and food.id not in used and R.metres(p.lat, p.lng, food.lat, food.lng) <= 2500 \
                 and (food.hours is None or any(x <= arrive and y >= arrive for x, y in food.hours)):
-            out.append(f"* **Nearby Food/Coffee:** [[{food.name}]]")
+            out.append(f"* **Nearby Food/Coffee:** {_name(food, links)}")
         out.append(f"* **Opening Status:** {R.hours_text(p, arrive)}")
         if p.address:
             out.append(f"* **Location:** {p.address}")
-        if links and p.maps_url:
-            out.append(f"* **Google Maps:** [Open in Google Maps]({p.maps_url})")
-        site = p.website if p.website.startswith("http") else ""
+        if links:
+            out.append(f"* **Google Maps:** [Open in Google Maps]({_map_url(p)})")
+        site = p.website if p.website.startswith("http") and not _social(p.website) else ""
         if site:
             out.append(f"* **Official Website:** " + (f"[{_site_name(site)}]({site.replace(')', '%29')})" if links
                                                       else _site_name(site)))
@@ -293,7 +341,7 @@ def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, link
     out += ["## Before You Go", ""]
     if quick:
         stay = next(t for (p, _), t in zip(stops, times) if p is quick)[1]
-        out += [f"* 🍽️ **Quick Food Stop:** [[{quick.name}]]" + (f", {_specialty(quick).lower()}" if _specialty(quick) else ""),
+        out += [f"* 🍽️ **Quick Food Stop:** {_name(quick, links)}" + (f", {_specialty(quick).lower()}" if _specialty(quick) else ""),
                 f"* ⏱️ **Recommended Food Break:** {_took(stay)}"]
     elif food_stop:
         out.append("* 🍽️ **Quick Food Stop:** we could not find a checked place to eat on this route that is open in time")
@@ -305,12 +353,12 @@ def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, link
 
     coffee, photo, dusk = (on_the_way(k) for k in ("coffee_id", "photo_id", "sunset_id"))
     if coffee and coffee.is_food:
-        out.append(f"* ☕ **Coffee:** [[{coffee.name}]]")
+        out.append(f"* ☕ **Coffee:** {_name(coffee, links)}")
     if photo and not photo.is_food:
-        out.append(f"* 📸 **Photo Spot:** [[{photo.name}]]")
+        out.append(f"* 📸 **Photo Spot:** {_name(photo, links)}")
     if (dusk and dusk.is_outdoor and r.sunset and r.now < r.sunset < r.until and not r.weather.wet
             and (dusk.hours is None or any(x <= r.sunset < y for x, y in dusk.hours))):
-        out.append(f"* 🌅 **Sunset:** [[{dusk.name}]], sunset is about {R.clock(r.sunset)}")
+        out.append(f"* 🌅 **Sunset:** {_name(dusk, links)}, sunset is about {R.clock(r.sunset)}")
     if r.drive:
         out.append(f"* 🏁 **Drive Back to Start:** {_leg(legs[-1])}")
     out += [f"* 🚗 **Total Route Distance:** about {metres / 1000:.1f} km" + (", with the way back" if r.drive else ""),
@@ -333,7 +381,7 @@ def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, link
         why = _honest(b.get("why"))
         if not p.is_indoor and _SAYS_INDOOR.search(why):
             why = "You can sit down and eat or drink here." if p.is_food else "You can go here instead."
-        backups.append(f"* **{_SITUATIONS[kind]}:** [[{p.name}]]. {why}")
+        backups.append(f"* **{_SITUATIONS[kind]}:** {_name(p, links)}. {why}")
     if backups:
         out += ["## Backup Plan", "", *backups, ""]
     if _clean(a.get("final_note")):
@@ -353,7 +401,7 @@ def _same_kind(p: R.Place, q: R.Place, mode: str) -> bool:
     return not (p.is_food and _food_quest(mode)) or (p.types[:1] == q.types[:1])
 
 
-def pick(answer: dict, r: R.Research, mode: str) -> tuple:
+def pick(answer: dict, r: R.Research, mode: str, start: Optional[tuple] = None) -> tuple:
     """The model's stops as (place, minutes), and what is wrong with them."""
     by_id = {p.id: p for p in r.places}
     chosen, seen = [], set()
@@ -373,7 +421,30 @@ def pick(answer: dict, r: R.Research, mode: str) -> tuple:
     food = [p for p, _ in chosen if p.is_food]
     if needs_food_stop(r, mode) and not food and any(q.is_food for q in r.places):
         problems.append("There is no quick food stop.")
+    if start and not r.drive and len(chosen) > 1:
+        hop, whole = R.spread_limits(r.minutes)
+        order, longest, total = R.spread(chosen, r, start)
+        if longest > hop or total > whole:
+            problems.append(f"The stops are too far apart: about {total:.0f} km of road between them, up to "
+                            f"{longest:.0f} km between two stops. Choose stops from one area or from neighbouring "
+                            f"areas, at most about {hop} km apart and {whole} km in all.")
     return chosen, problems
+
+
+def keep_close(chosen: list, r: R.Research, start: tuple, food_stop: bool) -> list:
+    """Drops the stop that saves the most road until the plan is compact. The
+    one place to eat stays when the user needs a food stop."""
+    hop, whole = R.spread_limits(r.minutes)
+    chosen = list(chosen)
+    while len(chosen) > R.fewest_stops(r.minutes):
+        _, longest, total = R.spread(chosen, r, start)
+        if longest <= hop and total <= whole:
+            break
+        keep_food = food_stop and sum(p.is_food for p, _ in chosen) == 1
+        options = [i for i, (p, _) in enumerate(chosen) if not (keep_food and p.is_food)] or list(range(len(chosen)))
+        drop = min(options, key=lambda i: R.spread(chosen[:i] + chosen[i + 1:], r, start)[2])
+        chosen.pop(drop)
+    return chosen
 
 
 def keep_different(chosen: list, mode: str, food_stop: bool) -> list:
@@ -399,16 +470,19 @@ async def write_plan(*, location: str, lat: float, lng: float, mood: str, mode: 
     kw = dict(lat=lat, lng=lng, location=location, mood=mood, mode=mode, companions=companions,
               time_available=time_available)
     answer = await _ask(build_prompt(r, **kw), gemini_key, _stops(r), len(r.places) - _stops(r)[1])
-    chosen, problems = pick(answer, r, mode)
+    start = (lat, lng)
+    chosen, problems = pick(answer, r, mode, start)
     if problems:          # once more, told what was wrong; then the server drops what still is
         logger.info("Discovery plan asked again: %s", " ".join(problems))
-        retry = ("8. Your first answer had these problems; fix them: " + " ".join(problems)
+        retry = ("9. Your first answer had these problems; fix them: " + " ".join(problems)
                  + " Use other places from the list, of a different category, or fewer stops.")
         again = await _ask(build_prompt(r, retry=retry, **kw), gemini_key, _stops(r), len(r.places) - _stops(r)[1])
-        chosen2, problems2 = pick(again, r, mode)
+        chosen2, problems2 = pick(again, r, mode, start)
         if len(problems2) <= len(problems) and chosen2:
             answer, chosen = again, chosen2
     chosen = keep_different(chosen, mode, needs_food_stop(r, mode))
+    if not r.drive:
+        chosen = keep_close(chosen, r, start, needs_food_stop(r, mode))
     stops, legs, times = await R.plan_route(chosen, r, lat, lng, google_key)
     if trace is not None:
         trace.update(research=r, answer=answer, chosen=chosen, stops=stops)
