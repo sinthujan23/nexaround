@@ -39,21 +39,32 @@ WEATHER_USER_AGENT = "NexAround/1.0"
 # What to search for: (in fair weather, when it is wet). Two searches for the
 # mood, two for the mode, one for somewhere to eat, never the same words twice.
 _MOODS = {
-    "sad": (["riverside or seaside park", "botanical garden or conservatory"], ["art gallery", "historic library or bookshop"]),
-    "stressed": (["park or garden", "tea house"], ["tea house", "bookshop cafe"]),
-    "bored": (["unusual attraction", "street food or night market"], ["interactive museum", "unusual attraction"]),
-    "happy": (["famous landmark", "scenic viewpoint"], ["famous museum", "food market hall"]),
-    "lonely": (["local market", "community garden or park"], ["food market hall", "community arts centre"]),
-    "romantic": (["waterfront promenade", "romantic restaurant with a view"], ["art gallery", "romantic restaurant"]),
-    "adventurous": (["outdoor adventure activity", "nature trail"], ["indoor climbing", "unusual attraction"]),
-    "curious": (["museum", "historical landmark"], ["museum", "historic building tour"]),
-    "creative": (["art gallery", "famous architecture"], ["art gallery", "design museum"]),
-    "tired": (["park or garden", "cozy cafe"], ["cozy cafe", "historic library or bookshop"]),
-    "relaxed": (["park or garden", "waterfront promenade"], ["tea house", "art gallery"]),
-    "celebrating": (["scenic viewpoint", "rooftop restaurant"], ["fine dining restaurant", "theatre or show"]),
-    "quiet day": (["park or garden", "historic library or bookshop"], ["historic library or bookshop", "art gallery"]),
-    "cozy / rainy": (["historic library or bookshop", "art gallery"], ["historic library or bookshop", "art gallery"]),
+    # The client's 10 moods (master prompt 2.1, 2026-12-22): three different kinds
+    # of place for each, in fair weather and when it is wet or dark.
+    "sad": (["waterfront promenade or beach", "botanical garden or public garden", "art gallery"],
+            ["art gallery", "bookshop cafe", "aquarium or conservatory"]),
+    "stressed": (["botanical garden or nature park", "tea house", "waterfront promenade"],
+                 ["tea house", "art gallery", "botanical conservatory"]),
+    "bored": (["escape room or bowling alley", "unusual attraction", "street food market"],
+              ["interactive museum or science centre", "escape room or bowling alley", "cinema"]),
+    "happy": (["scenic viewpoint", "beach or waterfront", "live music venue"],
+              ["famous museum", "food market hall", "live music venue"]),
+    "lonely": (["board game cafe", "community park", "cultural centre"],
+               ["board game cafe", "cultural centre", "food market hall"]),
+    "romantic": (["waterfront promenade", "beautiful garden", "sunset viewpoint"],
+                 ["art gallery", "romantic restaurant", "historic theatre"]),
+    "adventurous": (["outdoor adventure activity", "nature trail", "kayaking or water sports"],
+                    ["indoor climbing", "adventure park", "unusual attraction"]),
+    "curious": (["museum", "historical landmark", "traditional market"],
+                ["museum", "science centre", "historic building tour"]),
+    "creative": (["art gallery", "famous architecture", "pottery or craft workshop"],
+                 ["art gallery", "design museum", "craft workshop"]),
+    "tired": (["park or garden with benches", "scenic waterfront", "cinema"],
+              ["cinema", "art gallery", "aquarium"]),
 }
+# Older apps still offer these four; each is read as the nearest of the ten.
+OLD_MOODS = {"relaxed": "Stressed", "quiet day": "Stressed", "celebrating": "Happy", "cozy / rainy": "Tired"}
+
 _MODES = {
     "explore": (["top tourist attraction", "historical landmark"], ["museum", "historical landmark"]),
     "hidden gems": (["small local museum", "historic house or secret garden"], ["small local museum", "historic house"]),
@@ -83,6 +94,43 @@ _SIGHT = _OUTDOOR | {
     "cultural_landmark", "monument", "sculpture", "church", "cathedral", "monastery", "mosque", "hindu_temple", "buddhist_temple",
     "synagogue", "aquarium", "zoo", "bridge", "fountain", "winery", "vineyard", "farm", "lighthouse", "plaza", "waterfall",
 }
+# The client's experience categories (prompt 2.1, section 9.2), by what Google
+# calls a place first. Two stops never share one, so "different business
+# names" can't hide three libraries (Mumbai, Tired + Hidden Gems, 2026-12-21).
+_KINDS = [
+    ("Gaming and interactive entertainment", {"amusement_center", "video_arcade", "bowling_alley", "escape_room",
+                                               "game_center", "internet_cafe", "laser_tag_center"}),
+    ("Adventure and physical activities", {"adventure_sports_center", "amusement_park", "water_park", "climbing_gym",
+                                           "zipline", "go_kart_track", "skate_park", "ski_resort"}),
+    ("Animals and aquariums", {"zoo", "aquarium", "wildlife_park", "wildlife_refuge", "farm"}),
+    ("Nature and greenery", {"park", "city_park", "garden", "botanical_garden", "national_park", "state_park",
+                             "nature_preserve", "hiking_area", "woods", "picnic_ground", "dog_park", "playground"}),
+    ("Scenic viewpoints and waterfronts", {"scenic_spot", "observation_deck", "beach", "marina", "lake", "river",
+                                           "island", "mountain_peak", "natural_feature", "fountain", "bridge"}),
+    ("Books and libraries", {"library", "book_store"}),
+    ("Art and galleries", {"art_gallery", "art_studio", "sculpture"}),
+    ("Museums and cultural discovery", {"museum", "planetarium", "cultural_center", "visitor_center"}),
+    ("Historical and heritage exploration", {"historical_landmark", "historical_place", "monument", "castle", "palace",
+                                             "cultural_landmark", "church", "cathedral", "mosque", "hindu_temple",
+                                             "buddhist_temple", "synagogue", "monastery", "shrine", "place_of_worship",
+                                             "plaza", "lighthouse"}),
+    ("Shopping and markets", {"market", "shopping_mall", "flea_market", "farmers_market", "department_store", "store"}),
+    ("Cinema and live entertainment", {"movie_theater", "performing_arts_theater", "concert_hall", "opera_house",
+                                       "live_music_venue", "comedy_club", "theater", "auditorium"}),
+    ("Wellness and relaxation", {"spa", "yoga_studio", "wellness_center", "massage", "sauna", "public_bath"}),
+    ("Community and social experiences", {"community_center", "board_game_cafe"}),
+    ("Outdoor recreation", {"sports_complex", "golf_course", "sports_activity_location", "swimming_pool", "stadium",
+                            "cycling_park", "athletic_field"}),
+]
+FOOD_KIND = "Food and culinary experiences"
+SIGHTS = "Sights and landmarks"       # Google says only "attraction": two of these may differ
+# A place Google calls only an attraction takes one of these from its other
+# types; not "bowling alley" from a wharf with a bowling alley in it.
+_CLEAR_KINDS = {"Animals and aquariums", "Nature and greenery", "Scenic viewpoints and waterfronts", "Books and libraries",
+                "Art and galleries", "Museums and cultural discovery", "Historical and heritage exploration"}
+_WORKSHOP = re.compile(r"\b(workshop|pottery|ceramics?|craft studio|painting class|cooking class)\b", re.I)
+_PLAY = re.compile(r"\b(escape room|bowling|arcade|board game|laser tag|trampoline)\b", re.I)
+
 _FOOD = {"restaurant", "cafe", "coffee_shop", "bakery", "bar", "food_court", "tea_house", "dessert_shop",
          "ice_cream_shop", "meal_takeaway", "fast_food_restaurant", "pub"}
 _NEVER = {"lodging", "hotel", "travel_agency", "real_estate_agency", "corporate_office", "hospital", "school",
@@ -136,6 +184,26 @@ class Place:
     @property
     def is_outdoor(self) -> bool:
         return bool(set(self.types) & _OUTDOOR) and not self.is_food and "museum" not in self.types
+
+    @property
+    def kind(self) -> str:
+        """The experience category of the client's list this place belongs to."""
+        main = self.types[0] if self.types else ""
+        if _PLAY.search(self.name):
+            return "Community and social experiences" if "board game" in self.name.lower() else _KINDS[0][0]
+        if self.is_food:
+            return FOOD_KIND
+        if _WORKSHOP.search(f"{self.name} {self.summary}"):
+            return "Workshops and creative activities"
+        if main.endswith("_museum"):
+            return "Art and galleries" if main == "art_museum" else "Museums and cultural discovery"
+        for label, types in _KINDS:
+            if main in types:
+                return label
+        for label, types in _KINDS:           # an unusual main type: a clear kind among the others
+            if label in _CLEAR_KINDS and set(self.types[1:]) & types:
+                return label
+        return SIGHTS
 
     @property
     def is_sight(self) -> bool:
@@ -223,6 +291,8 @@ def queries(mood: str, mode: str, wet: bool, dark: bool, late: bool) -> list:
         first = [mo[0], md[0], mo[1], md[1]]
     if not (late or quest or key == "hidden gems"):
         first.append("top tourist attraction")     # never miss the place a town is known for
+    elif not late:
+        first.append(mo[2])                        # a third kind of place for the mood
     first.append("bakery or dessert shop" if quest else "popular local restaurant or cafe")
     return list(dict.fromkeys(first))
 
@@ -640,7 +710,7 @@ def describe(p: Place, lat: float, lng: float, now: datetime, until: datetime) -
     """One place, as the model sees it."""
     turn = _bearing(p, lat, lng)
     kinds = [t.replace("_", " ") for t in p.types if t not in _VAGUE][:3] or ["attraction"]
-    bits = [f"{p.id} | {p.name} | {', '.join(kinds)}",
+    bits = [f"{p.id} | {p.name} | category: {p.kind} | {', '.join(kinds)}",
             f"{p.distance_m / 1000:.1f} km {_COMPASS[round(turn / 45) % 8]}",
             "outdoors" if p.is_outdoor else "food or drink" if p.is_food else "indoors" if p.is_indoor else ""]
     span = open_span(p, now, until)

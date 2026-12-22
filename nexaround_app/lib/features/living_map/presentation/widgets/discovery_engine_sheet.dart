@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:nexaround_app/app/theme/app_colors.dart';
 import 'package:nexaround_app/core/services/cache_service.dart';
 import 'package:nexaround_app/core/services/discovery_history_service.dart';
@@ -79,14 +80,10 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
 
   final List<Map<String, dynamic>> _moods = [
     {'label': 'Happy', 'icon': Icons.sentiment_very_satisfied_rounded},
-    {'label': 'Relaxed', 'icon': Icons.spa_rounded},
     {'label': 'Adventurous', 'icon': Icons.landscape_rounded},
     {'label': 'Romantic', 'icon': Icons.favorite_rounded},
     {'label': 'Tired', 'icon': Icons.bedtime_rounded},
     {'label': 'Curious', 'icon': Icons.search_rounded},
-    {'label': 'Celebrating', 'icon': Icons.celebration_rounded},
-    {'label': 'Quiet Day', 'icon': Icons.local_library_rounded},
-    {'label': 'Cozy / Rainy', 'icon': Icons.umbrella_rounded},
     {'label': 'Stressed', 'icon': Icons.sentiment_dissatisfied_rounded},
     {'label': 'Sad', 'icon': Icons.sentiment_very_dissatisfied_rounded},
     {'label': 'Bored', 'icon': Icons.sentiment_neutral_rounded},
@@ -520,6 +517,11 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
         ),
       ),
       onTapLink: (text, href, title) {
+        if (href != null && (href.startsWith('https://') || href.startsWith('http://'))) {
+          final uri = Uri.tryParse(href);
+          if (uri != null) launchUrl(uri, mode: LaunchMode.externalApplication);
+          return;
+        }
         if (href != null && href.startsWith('place:')) {
           final now = DateTime.now().millisecondsSinceEpoch;
           if (now - _lastPlaceTapEpoch < 1200) return;
@@ -577,6 +579,8 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
           'time_available': currentTimeAvailable,
           'mood': currentMood,
           'time_of_day': formattedTime,
+          // This version opens Google Maps and website links in the plan.
+          'links': true,
         },
       );
 

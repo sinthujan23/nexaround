@@ -132,7 +132,7 @@ def test_every_placeholder_is_filled_and_places_are_listed():
     p = place("P1", "Tate", hours=[(NOW - timedelta(hours=3), NOW + timedelta(hours=5))], rating=4.6, reviews=900)
     text = W.build_prompt(research([p]), lat=51.5, lng=-0.12, location="London", mood="Sad", mode="Hidden Gems",
                           companions="Solo", time_available="5 Hours")
-    assert "P1 | Tate | museum" in text and "open 10:00 AM to 6:00 PM" in text
+    assert "P1 | Tate | category: Museums and cultural discovery | museum" in text and "open 10:00 AM to 6:00 PM" in text
     assert not __import__("re").search(r"\{\w+\}", text)
 
 
@@ -294,7 +294,7 @@ def test_the_feature_saves_the_new_plan(monkeypatch, outcome):
     req = DiscoveryGenerateRequest(location="Fort", mode="Explore", latitude=6.9, longitude=79.8, companions="Solo",
                                    weather="🌧️ Rainy", time_available="5 Hours", mood="Happy", time_of_day="3:00 PM")
     asyncio.run(api._run_discovery_generation(uuid.uuid4(), req))
-    assert asked["google_key"] == "google_maps_api_key" and not asked.get("links")
+    assert asked["google_key"] == "google_maps_api_key" and asked["links"] is False
     assert [i.result for i in saved] == {"plan": ["THE PLAN"], "nothing": [W.NOTHING_OPEN], "error": []}[outcome]
 
 
@@ -526,3 +526,114 @@ def test_the_rain_backup_is_a_known_place_not_the_nearest_door():
     small = place("P3", "Small Gallery", types=("art_gallery",), rating=4.2, reviews=60)
     big = place("P4", "Big Museum", lat=51.52, types=("museum",), rating=4.7, reviews=9000)
     assert "[[Big Museum]]. It is indoors" in _backup("P9", [shop, small, big])
+
+
+
+# ── Client's prompt 2.1: different kinds of place, quick food stop, websites (2026-12-22) ──
+
+@pytest.mark.parametrize("types, name, kind", [
+    (("library",), "David Sassoon Library", "Books and libraries"), (("book_store",), "Kitab Khana", "Books and libraries"),
+    (("museum",), "Mani Bhavan", "Museums and cultural discovery"), (("art_museum",), "NGMA", "Art and galleries"),
+    (("cafe",), "Banyan Tree Cafe", R.FOOD_KIND), (("cafe",), "Board Game Cafe Dice", "Community and social experiences"),
+    (("store",), "Clay Pottery Workshop", "Workshops and creative activities"), (("bowling_alley",), "Strike", "Gaming and interactive entertainment"),
+    (("scenic_spot",), "Marine Drive", "Scenic viewpoints and waterfronts"), (("odd_place", "park"), "Odd", "Nature and greenery"),
+    (("odd_place",), "Odd", R.SIGHTS), (("tourist_attraction", "bowling_alley", "bar", "store"), "King Street Wharf", R.SIGHTS),
+    (("tourist_attraction", "museum"), "Beco do Batman", "Museums and cultural discovery")])
+def test_every_place_has_an_experience_category(types, name, kind):
+    assert place("P1", name, types=types).kind == kind
+
+
+MUMBAI = [place("P1", "Mani Bhavan", types=("museum",)), place("P2", "Asiatic Society Library", types=("library",)),
+          place("P3", "Banyan Tree Cafe", types=("cafe",)), place("P4", "David Sassoon Library", types=("library",)),
+          place("P5", "Hanging Gardens", types=("park",)), place("P6", "Kyani & Co", types=("bakery",))]
+
+
+def _ans(*ids, minutes=45):
+    return {"title": "T", "intro": "I", "stops": [{"id": i, "minutes": minutes, "mood_connection": "m", "why_category": "w",
+                                                     "unique": "u", "experience": "e", "dont_miss": "", "food_id": ""} for i in ids],
+            "backups": []}
+
+
+def test_three_libraries_are_caught():
+    r = research(MUMBAI)
+    chosen, problems = W.pick(_ans("P1", "P2", "P3", "P4"), r, "Hidden Gems")
+    assert len(problems) == 1 and "P4 (David Sassoon Library) is the same kind of place as P2" in problems[0]
+    assert [p.id for p, _ in W.keep_different(chosen, "Hidden Gems", True)] == ["P1", "P2", "P3"]
+
+
+def test_one_quick_food_stop_for_five_hours_or_more():
+    r5, r3 = research(MUMBAI, minutes=300), research(MUMBAI, minutes=180)
+    assert W.needs_food_stop(r5, "Explore") and not W.needs_food_stop(r3, "Explore") and not W.needs_food_stop(r5, "Food Quest")
+    chosen, problems = W.pick(_ans("P1", "P5", minutes=90), r5, "Explore")
+    assert problems == ["There is no quick food stop."]
+    chosen, problems = W.pick(_ans("P1", "P3", "P6", minutes=90), r5, "Explore")
+    assert [m for p, m in chosen if p.is_food] == [40, 40] and len(problems) == 1      # two food stops is one too many
+    assert [p.id for p, _ in W.keep_different(chosen, "Explore", True)] == ["P1", "P3"]
+    quest = W.keep_different(W.pick(_ans("P3", "P6"), r5, "Food Quest")[0], "Food Quest", False)
+    assert len(quest) == 2                     # a cafe and a bakery are different kinds of food in Food Quest
+    assert "exactly one quick food stop" in W.build_prompt(r5, lat=51.5, lng=-0.12, location="L", mood="Sad", mode="Explore",
+                                                          companions="Solo", time_available="5 Hours")
+
+
+def test_a_repeated_kind_is_asked_again_once(monkeypatch):
+    answers = [_ans("P1", "P2", "P4", "P3"), _ans("P1", "P2", "P5", "P3")]
+    prompts = []
+
+    async def collect(**kw):
+        return research(MUMBAI, minutes=300)
+
+    async def ask(prompt, *a):
+        prompts.append(prompt)
+        return answers[len(prompts) - 1]
+
+    async def route(chosen, r, *a):
+        legs = [R.estimate_leg((51.5, -0.12), (51.51, -0.12))] * len(chosen)
+        return chosen, legs, [(NOW + timedelta(hours=i), m) for i, (_, m) in enumerate(chosen)]
+    monkeypatch.setattr(R, "collect", collect)
+    monkeypatch.setattr(W, "_ask", ask)
+    monkeypatch.setattr(R, "plan_route", route)
+    text = asyncio.run(W.write_plan(location="Fort", lat=51.5, lng=-0.12, mood="Quiet Day", mode="Hidden Gems",
+                                    companions="Solo", time_available="5 Hours", user_weather="", gemini_key="g", google_key="k"))
+    assert len(prompts) == 2 and "same kind of place" in prompts[1] and "User Mood: Stressed" in prompts[0]
+    assert text.count("Books and libraries") == 2 and "Hanging Gardens" in text      # once in the mix, once at the stop
+    assert "### **Stop 4: 🍽️ [[Banyan Tree Cafe]]**" in text and "Quick Food Stop:** [[Banyan Tree Cafe]]" in text
+
+
+def test_the_new_layout_and_the_website():
+    tate = place("P1", "Tate", hours=[(NOW, NOW + timedelta(hours=5))], website="https://www.tate.org.uk/visit?utm=x",
+                 maps_url="https://maps.google.com/?cid=1")
+    fish = place("P2", "Fish Place", types=("seafood_restaurant", "restaurant"), website="https://instagram.com/fishplace/")
+    r = research([tate, fish], minutes=300)
+    legs = [R.estimate_leg((51.5, -0.12), (51.51, -0.12))] * 2
+    times = [(NOW, 60), (NOW + timedelta(hours=1), 25)]
+    plain = W.render(_ans("P1", "P2"), r, [(tate, 60), (fish, 25)], legs, times, links=False, food_stop=True)
+    assert "## Your Experience Mix\n\n* Museums and cultural discovery\n* Quick food stop" in plain
+    assert "* **Official Website:** tate.org.uk" in plain and "instagram.com/fishplace" in plain and "http" not in plain
+    assert "* **Food Specialty:** Seafood restaurant (Google Maps category)" in plain and "Why This Stop:** W" in plain
+    assert "* **Research Sources:** Google Maps listing (name, address, hours, category), official website" in plain
+    assert "Recommended Food Break:** 25 min" in plain
+    linked = W.render(_ans("P1", "P2"), r, [(tate, 60), (fish, 25)], legs, times, links=True, food_stop=True)
+    assert "[tate.org.uk](https://www.tate.org.uk/visit?utm=x)" in linked and "[Open in Google Maps](https://maps.google.com/?cid=1)" in linked
+    none = W.render(_ans("P1"), r, [(tate, 60)], legs[:1], times[:1], links=False, food_stop=True)
+    assert "could not find a checked place to eat" in none
+
+
+@pytest.mark.parametrize("text, want", [("A comfortable, quiet place to rest.", "A comfortable place to rest."),
+                                        ("Warm and quiet rooms with books.", "Warm rooms with books."),
+                                        ("Indoor spaces, quiet greenery and a cafe.", "Indoor spaces, greenery and a cafe.")])
+def test_quiet_goes_without_leaving_a_comma(text, want):
+    assert W._honest(text) == want
+
+
+def test_old_apps_ask_without_links():
+    from app.schemas.discovery_history import DiscoveryGenerateRequest
+    base = dict(location="F", mode="Explore", latitude=1, longitude=1, companions="Solo", weather="", time_available="1 Hour",
+                mood="Happy", time_of_day="x")
+    assert DiscoveryGenerateRequest(**base).links is False and DiscoveryGenerateRequest(**base, links=True).links
+
+
+def test_two_attractions_are_not_one_kind_and_a_bar_is_no_specialty():
+    eye, square = place("P1", "London Eye", types=("tourist_attraction",)), place("P2", "Square", types=("tourist_attraction",))
+    assert len(W.keep_different([(eye, 45), (square, 45)], "Explore", False)) == 2
+    assert W._specialty(place("P3", "Kala Ghoda Cafe", types=("cafe", "wine_bar", "breakfast_restaurant", "bar"))) == ""
+    assert W._specialty(place("P4", "Fish", types=("seafood_restaurant",))) == "Seafood restaurant"

@@ -35,4 +35,7 @@ class DiscoveryGenerateRequest(BaseModel):
     mood: str
     time_of_day: str
     budget: Optional[str] = None
+    # Apps that can open web links ask for them (Google Maps, official website);
+    # older apps get the website as text.
+    links: bool = False
 

@@ -41,10 +41,11 @@ _SCHEMA = {
         "title": _S, "intro": _S,
         "stops": {"type": "ARRAY", "items": {
             "type": "OBJECT",
-            "properties": {"id": _S, "minutes": {"type": "INTEGER"}, "mood_connection": _S,
-                           "experience": _S, "dont_miss": _S, "food_id": _S},
-            "required": ["id", "minutes", "mood_connection", "experience", "dont_miss", "food_id"],
-            "propertyOrdering": ["id", "minutes", "mood_connection", "experience", "dont_miss", "food_id"]}},
+            "properties": {"id": _S, "minutes": {"type": "INTEGER"}, "mood_connection": _S, "why_category": _S,
+                           "unique": _S, "experience": _S, "dont_miss": _S, "food_id": _S},
+            "required": ["id", "minutes", "mood_connection", "why_category", "unique", "experience", "dont_miss", "food_id"],
+            "propertyOrdering": ["id", "minutes", "mood_connection", "why_category", "unique", "experience",
+                                 "dont_miss", "food_id"]}},
         "must_try_food": _S, "coffee_id": _S, "photo_id": _S, "sunset_id": _S,
         "backups": {"type": "ARRAY", "items": {
             "type": "OBJECT", "properties": {"situation": _S, "id": _S, "why": _S},
@@ -80,8 +81,39 @@ def _beside(p: R.Place, r: R.Research) -> str:
     return f" | {R.metres(p.lat, p.lng, q.lat, q.lng) / 1000:.1f} km from {q.id}"
 
 
+def _food_quest(mode: str) -> bool:
+    return (mode or "").strip().lower().startswith("food")
+
+
+def needs_food_stop(r: R.Research, mode: str) -> bool:
+    """The client's quick food stop: exactly one when there are 5 hours or more,
+    except in Food Quest, where food is the point anyway."""
+    return r.minutes >= 300 and not _food_quest(mode)
+
+
+def _food_rule(r: R.Research, mode: str) -> str:
+    if _food_quest(mode):
+        return ("Food Quest: food is the purpose, so there is no separate quick food stop. At least half of the stops "
+                "are places to eat or drink, each a different kind of food or drink.")
+    if needs_food_stop(r, mode):
+        return ("Include exactly one quick food stop: a place marked \"food or drink\" in the list, open when the user "
+                "gets there, on the way with little detour, suited to the mood (comfort food when sad, tea or light "
+                "refreshments when stressed, a local specialty when bored or curious, refreshments or dessert when "
+                "romantic, something comfortable and convenient when tired). Its `minutes` is 15 to 40: 15-25 for a "
+                "snack, tea or coffee, 25-40 for a quick meal. Put it where it fits the route best, for example between "
+                "two main experiences. Never claim it serves a particular dish: nobody has checked its menu. No other "
+                "stop is a place to eat or drink.")
+    return "No stop needs to be a place to eat or drink; at most one may be."
+
+
+def _food_check(r: R.Research, mode: str) -> str:
+    if needs_food_stop(r, mode):
+        return "Exactly one stop is the quick food stop, 15 to 40 minutes."
+    return "" if _food_quest(mode) else "At most one stop is a place to eat or drink."
+
+
 def build_prompt(r: R.Research, *, lat: float, lng: float, location: str, mood: str, mode: str,
-                 companions: str, time_available: str) -> str:
+                 companions: str, time_available: str, retry: str = "") -> str:
     values = {
         "location": location, "now": r.now.strftime("%A %d %B %Y, ") + R.clock(r.now),
         "weather": r.weather.text + (" (the user wants indoor places only; do not say that it rains unless it does)" if R.indoors_only(mode)
@@ -95,9 +127,12 @@ def build_prompt(r: R.Research, *, lat: float, lng: float, location: str, mood: 
                               if mode.strip().lower() == "scenic drive" else "")),
         "near_rule": "close to one of the chosen stops" if r.drive else "close to the start",
         "stops": "%d to %d" % _stops(r),
-        "food_rule": ("Food Quest: at least half of the stops are places to eat or drink, each a different kind."
-                      if mode.lower().startswith("food") else f"No more than {'one stop is a place' if r.drive else 'two stops are places'} to eat or drink."
-                      + (" One of them must be." if r.minutes >= 300 else "")),
+        "radius": "35 km (Scenic Drive, approved)" if r.drive else "15 km",
+        "food_rule": _food_rule(r, mode),
+        "food_check": _food_check(r, mode),
+        "food_quest_rule": (" In Food Quest several food stops are fine, each a different kind of food or drink."
+                            if _food_quest(mode) else ""),
+        "retry": retry,
         "places": "\n".join(R.describe(p, lat, lng, r.now, r.until) + _beside(p, r) for p in r.places),
     }
     return re.sub(r"\{(\w+)\}", lambda m: str(values.get(m.group(1), m.group(0))),
@@ -158,6 +193,12 @@ def _honest(text) -> str:
         article = "an " if m.group(2).lower() in "aeiou" else "a "
         return article.capitalize() if m.group(1)[0] == "A" else article
     text = _UNCHECKED_AND.sub(r"\1", _clean(text))
+    # "comfortable, quiet places" and "warm and quiet places" lose the word, not the sense.
+    # "spaces, quiet greenery" is a list and keeps its comma.
+    _calm = r"(?:quiet|tranquil|peaceful|serene|uncrowded|calm)"
+    text = re.sub(r"(\b(?:\w+(?:able|ible|ful|ive|ous|al|y|ing)|warm|soft|cool))(?:,|\s+and)\s+" + _calm + r"\s+(?=[a-z])",
+                  r"\1 ", text, flags=re.I)
+    text = re.sub(r",\s+" + _calm + r"\s+(?=[a-z])", ", ", text, flags=re.I)
     text = _UNCHECKED.sub(swap, text)
     return text[:1].upper() + text[1:]
 
@@ -183,20 +224,52 @@ def _rain_proof(p: Optional[R.Place], used: set) -> bool:
     return bool(p) and p.id not in used and (p.is_indoor or p.is_food and "rooftop" not in f"{p.name} {p.summary}".lower())
 
 
-def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, links: bool) -> str:
+_SOCIAL = {"instagram.com", "facebook.com", "m.facebook.com", "tiktok.com", "x.com", "twitter.com", "linktr.ee"}
+
+
+def _site_name(url: str) -> str:
+    """"https://www.example.com/en/?utm=x" → "example.com"; a social page keeps its name."""
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    host = (u.hostname or "").removeprefix("www.")
+    first = next((x for x in u.path.split("/") if x), "")
+    return f"{host}/{first}" if host in _SOCIAL and first else host or url
+
+
+_GENERIC_FOOD = {"restaurant", "cafe", "coffee_shop", "food", "bar", "meal_takeaway", "fast_food_restaurant",
+                 "food_court", "diner", "bistro", "brunch_restaurant", "breakfast_restaurant", "family_restaurant"}
+
+
+def _specialty(p: R.Place) -> str:
+    """What Google says the kitchen is ("Seafood restaurant"), or nothing."""
+    t = next((t for t in p.types if t.endswith(("_restaurant", "_shop", "_bakery")) and t not in _GENERIC_FOOD), "")
+    return t.replace("_", " ").capitalize()
+
+
+def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, links: bool,
+           food_stop: bool = False) -> str:
     by_id = {p.id: p for p in r.places}
     texts = {s["id"]: s for s in a["stops"]}
     used = {p.id for p, _ in stops}
+    quick = next((p for p, _ in stops if p.is_food), None) if food_stop else None
     out = ["# 🌟 Today's Discovery", "", f"**{_honest(a.get('title'))}**", "", _honest(a.get("intro")), "",
-           "## Your Journey", ""]
+           "## Your Experience Mix", ""]
+    out += [f"* {'Quick food stop' if p is quick else p.kind}" for p, _ in stops]
+    out += ["", "## Your Journey", ""]
     for i, ((p, _), leg, (arrive, stay)) in enumerate(zip(stops, legs, times), 1):
         s = texts[p.id]
-        out += [f"### **Stop {i}: [[{p.name}]]**",
+        out += [f"### **Stop {i}: {'🍽️ ' if p is quick else ''}[[{p.name}]]**",
                 f"* **Arrival:** {R.clock(arrive)}",
                 f"* **Time to Spend:** {_took(stay)}",
                 f"* **Travel from {'Start' if i == 1 else 'Previous Stop'}:** {_leg(leg)}",
                 f"* **Mood Connection:** {_honest(s.get('mood_connection'))}",
-                f"* **Experience:** {_honest(s.get('experience'))}"]
+                f"* **Experience Category:** {p.kind}"]
+        if p.is_food and _specialty(p):
+            out.append(f"* **Food Specialty:** {_specialty(p)} (Google Maps category)")
+        for key, label in (("why_category", "Why This Stop" if p is quick else "Why This Category"),
+                           ("unique", "Unique Experience"), ("experience", "Experience")):
+            if _clean(s.get(key)):
+                out.append(f"* **{label}:** {_honest(s[key])}")
         if p.summary and _clean(s.get("dont_miss")):      # with no facts a tip is only filler
             out.append(f"* **Don't Miss:** {_honest(s['dont_miss'])}")
         food = by_id.get(s.get("food_id"))
@@ -208,12 +281,22 @@ def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, link
             out.append(f"* **Location:** {p.address}")
         if links and p.maps_url:
             out.append(f"* **Google Maps:** [Open in Google Maps]({p.maps_url})")
-        if links and p.website.startswith("http"):
-            out.append(f"* **Official Website:** [Visit website]({p.website.replace(')', '%29')})")
+        site = p.website if p.website.startswith("http") else ""
+        if site:
+            out.append(f"* **Official Website:** " + (f"[{_site_name(site)}]({site.replace(')', '%29')})" if links
+                                                      else _site_name(site)))
+        out.append("* **Research Sources:** Google Maps listing (name, address, hours, category)"
+                   + (", official website" if site else ""))
         out.append("")
 
     metres = sum(l["m"] for l in legs)
     out += ["## Before You Go", ""]
+    if quick:
+        stay = next(t for (p, _), t in zip(stops, times) if p is quick)[1]
+        out += [f"* 🍽️ **Quick Food Stop:** [[{quick.name}]]" + (f", {_specialty(quick).lower()}" if _specialty(quick) else ""),
+                f"* ⏱️ **Recommended Food Break:** {_took(stay)}"]
+    elif food_stop:
+        out.append("* 🍽️ **Quick Food Stop:** we could not find a checked place to eat on this route that is open in time")
     if _clean(a.get("must_try_food")):
         out.append(f"* 🍽️ **Must-Try Food:** {_clean(a['must_try_food'])}")
     def on_the_way(key):
@@ -262,25 +345,70 @@ def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, link
     return "\n".join(out).strip()
 
 
+def _same_kind(p: R.Place, q: R.Place, mode: str) -> bool:
+    if p.kind != q.kind or p.kind == R.SIGHTS:
+        return False
+    # In Food Quest food is the point: two places are the same only when Google
+    # calls their kitchens the same.
+    return not (p.is_food and _food_quest(mode)) or (p.types[:1] == q.types[:1])
+
+
+def pick(answer: dict, r: R.Research, mode: str) -> tuple:
+    """The model's stops as (place, minutes), and what is wrong with them."""
+    by_id = {p.id: p for p in r.places}
+    chosen, seen = [], set()
+    for s in answer.get("stops", [])[:7]:
+        p = by_id.get(s.get("id"))
+        if p and p.id not in seen:
+            seen.add(p.id)
+            m = max(20, min(180, int(s.get("minutes") or 45)))
+            if p.is_food and needs_food_stop(r, mode):
+                m = max(15, min(40, m))
+            chosen.append((p, m))
+    problems = []
+    for i, (p, _) in enumerate(chosen):
+        twin = next((q for q, _ in chosen[:i] if _same_kind(p, q, mode)), None)
+        if twin:
+            problems.append(f"{p.id} ({p.name}) is the same kind of place as {twin.id} ({twin.name}): {p.kind}.")
+    food = [p for p, _ in chosen if p.is_food]
+    if needs_food_stop(r, mode) and not food and any(q.is_food for q in r.places):
+        problems.append("There is no quick food stop.")
+    return chosen, problems
+
+
+def keep_different(chosen: list, mode: str, food_stop: bool) -> list:
+    """No two stops of the same kind: the first one stays, the later one goes."""
+    out = []
+    for p, m in chosen:
+        if not any(_same_kind(p, q, mode) for q, _ in out):
+            out.append((p, m))
+    return out
+
+
 async def write_plan(*, location: str, lat: float, lng: float, mood: str, mode: str, companions: str,
                      time_available: str, user_weather: str, gemini_key: str, google_key: str,
                      links: bool = False, trace: Optional[dict] = None, country: Optional[str] = None,
                      drive: bool = True) -> str:
+    mood = R.OLD_MOODS.get((mood or "").strip().lower(), mood)
     if not lat and not lng:
         raise NothingOpen("no location")       # the app sends 0, 0 when it has none
     r = await R.collect(lat=lat, lng=lng, mood=mood, mode=mode, time_available=time_available,
                         user_weather=user_weather, api_key=google_key, country=country, drive=drive)
     if not r.places:
         raise NothingOpen("no open place found")
-    answer = await _ask(build_prompt(r, lat=lat, lng=lng, location=location, mood=mood, mode=mode,
-                                     companions=companions, time_available=time_available), gemini_key, _stops(r), len(r.places) - _stops(r)[1])
-    by_id = {p.id: p for p in r.places}
-    chosen, seen = [], set()
-    for s in answer["stops"][:7]:
-        p = by_id.get(s.get("id"))
-        if p and p.id not in seen:
-            seen.add(p.id)
-            chosen.append((p, max(20, min(180, int(s.get("minutes") or 45)))))
+    kw = dict(lat=lat, lng=lng, location=location, mood=mood, mode=mode, companions=companions,
+              time_available=time_available)
+    answer = await _ask(build_prompt(r, **kw), gemini_key, _stops(r), len(r.places) - _stops(r)[1])
+    chosen, problems = pick(answer, r, mode)
+    if problems:          # once more, told what was wrong; then the server drops what still is
+        logger.info("Discovery plan asked again: %s", " ".join(problems))
+        retry = ("8. Your first answer had these problems; fix them: " + " ".join(problems)
+                 + " Use other places from the list, of a different category, or fewer stops.")
+        again = await _ask(build_prompt(r, retry=retry, **kw), gemini_key, _stops(r), len(r.places) - _stops(r)[1])
+        chosen2, problems2 = pick(again, r, mode)
+        if len(problems2) <= len(problems) and chosen2:
+            answer, chosen = again, chosen2
+    chosen = keep_different(chosen, mode, needs_food_stop(r, mode))
     stops, legs, times = await R.plan_route(chosen, r, lat, lng, google_key)
     if trace is not None:
         trace.update(research=r, answer=answer, chosen=chosen, stops=stops)
@@ -292,4 +420,4 @@ async def write_plan(*, location: str, lat: float, lng: float, mood: str, mode: 
                                 google_key=google_key, links=links, trace=trace, drive=False)
     if not stops:
         raise NothingOpen("no chosen place can be visited in time")
-    return render(answer, r, stops, legs, times, links=links)
+    return render(answer, r, stops, legs, times, links=links, food_stop=needs_food_stop(r, mode))

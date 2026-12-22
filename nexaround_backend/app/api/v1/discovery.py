@@ -118,6 +118,7 @@ async def _run_discovery_generation(
                     user_weather=data.weather,
                     gemini_key=api_key.strip().strip('"'),
                     google_key=google_key or "",
+                    links=data.links,
                     # A drive must not lead over a border.
                     country=(await user_country.country_at(db, data.latitude, data.longitude)
                              if data.mode.strip().lower() == "scenic drive" else None),
