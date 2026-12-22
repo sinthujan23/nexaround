@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:nexaround_app/app/theme/app_colors.dart';
+import 'package:nexaround_app/features/attractions/presentation/pages/attraction_detail_page.dart';
 
 /// "Where Should I Go" plan, stop cards (design E3, client 2026-12-22).
 ///
@@ -122,6 +123,25 @@ _Travel _travel(String? text) {
 }
 
 String _plain(String text) => text.replaceAllMapped(_mdLink, (m) => m.group(1)!);
+
+final _mapPosition = RegExp(r'[?&]query=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)');
+final _mapPlaceId = RegExp(r'[?&]query_place_id=([^&\s)]+)');
+
+class _Rating {
+  _Rating(this.value, this.count);
+  final double value;
+  final int? count;
+}
+
+/// "4.5 (1,259 reviews)" → 4.5 and 1259.
+_Rating? _rating(DiscoveryStop s) {
+  final text = s.field('google rating');
+  if (text == null) return null;
+  final v = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(text);
+  if (v == null) return null;
+  final c = RegExp(r'\(([\d,]+)\s+review').firstMatch(text);
+  return _Rating(double.parse(v.group(1)!), c == null ? null : int.tryParse(c.group(1)!.replaceAll(',', '')));
+}
 
 String? _linkUrl(String? text) => text == null ? null : _mdLink.firstMatch(text)?.group(2);
 
@@ -271,17 +291,52 @@ class DiscoveryStopCard extends StatefulWidget {
 }
 
 class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
-  final Set<String> _open = {};
+  // Every section starts open (client, 2026-12-22); these were folded by the user.
+  final Set<String> _closed = {};
+  bool _busy = false;
 
   DiscoveryStop get s => widget.stop;
+
+  /// The stop's own details page (photos, rating, reviews, hours, directions),
+  /// inside the app, from the place id and position in its Google Maps link
+  /// (client, 2026-12-22: "make the name clickable and open the map details").
+  void _openDetails(String mapsUrl, String? category) {
+    final url = Uri.decodeFull(mapsUrl);
+    final pos = _mapPosition.firstMatch(url);
+    final id = _mapPlaceId.firstMatch(url)?.group(1);
+    if (pos == null && id == null) {
+      widget.onOpenLink(mapsUrl, s.name); // an older plan: find it by name on our map
+      return;
+    }
+    if (_busy) return;
+    _busy = true;
+    final r = _rating(s);
+    Navigator.of(context)
+        .push(MaterialPageRoute(
+          builder: (_) => AttractionDetailPage(
+            id: id,
+            name: s.name,
+            category: category ?? (s.quickFood ? 'Restaurant' : 'Attraction'),
+            rating: r?.value ?? 0,
+            reviewCount: r?.count,
+            distance: _travel(s.fieldStartingWith('travel from')).distance ?? '',
+            emoji: '📍',
+            latitude: pos == null ? null : double.tryParse(pos.group(1)!),
+            longitude: pos == null ? null : double.tryParse(pos.group(2)!),
+          ),
+        ))
+        .whenComplete(() => _busy = false);
+  }
 
   @override
   Widget build(BuildContext context) {
     final category = s.field('experience category');
     final look = _lookFor(category, s.quickFood);
     final specialty = s.field('food specialty')?.replaceFirst(RegExp(r'\s*\(Google Maps category\)'), '');
+    // An evening plan ends with dinner, longer than a quick stop (server, 2026-12-22).
+    final dinner = s.quickFood && (_durationMinutes(s.field('time to spend')) ?? 0) > 40;
     final subtitle = s.quickFood
-        ? ['Quick food stop', if (specialty != null) specialty].join(' · ')
+        ? [dinner ? 'Dinner' : 'Quick food stop', if (specialty != null) specialty].join(' · ')
         : [if (category != null) category, if (specialty != null) specialty].join(' · ');
     final unique = s.field('unique experience') ?? s.field('experience');
 
@@ -292,8 +347,6 @@ class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
       if (s.field('experience') != null && unique != s.field('experience'))
         ('What to do', Icons.directions_walk_rounded, s.field('experience')!),
       if (s.field("don't miss") != null) ("Don't miss", Icons.star_rounded, s.field("don't miss")!),
-      if (s.field('nearby food/coffee') != null)
-        ('Food or coffee nearby', Icons.local_cafe_rounded, s.field('nearby food/coffee')!),
       if (s.field('location') != null || s.field('research sources') != null)
         ('Address', Icons.place_rounded,
             [
@@ -323,9 +376,9 @@ class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _header(look, subtitle),
+          _header(look, subtitle, onTap: () => _openDetails(mapsUrl, category)),
           const SizedBox(height: 12),
-          _facts(),
+          _facts(onMap: () => widget.onOpenLink(mapsUrl, s.name)),
           if (unique != null) ...[
             const SizedBox(height: 12),
             Text(_plain(unique),
@@ -353,73 +406,96 @@ class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
     );
   }
 
-  Widget _header(_Look look, String subtitle) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 58,
-          height: 58,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned(
-                left: 4,
-                top: 4,
-                child: Container(
-                  width: 52,
-                  height: 52,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [look.color.withValues(alpha: 0.08), look.color.withValues(alpha: 0.18)],
+  Widget _header(_Look look, String subtitle, {required VoidCallback onTap}) {
+    final r = _rating(s);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 58,
+            height: 58,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned(
+                  left: 4,
+                  top: 4,
+                  child: Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [look.color.withValues(alpha: 0.08), look.color.withValues(alpha: 0.18)],
+                      ),
                     ),
+                    child: Icon(look.icon, size: 28, color: look.color),
                   ),
-                  child: Icon(look.icon, size: 28, color: look.color),
                 ),
-              ),
-              Positioned(
-                left: -2,
-                top: -2,
-                child: Container(
-                  width: 23,
-                  height: 23,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: look.color,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: AppColors.background, width: 2),
+                Positioned(
+                  left: -2,
+                  top: -2,
+                  child: Container(
+                    width: 23,
+                    height: 23,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: look.color,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: AppColors.background, width: 2),
+                    ),
+                    child: Text('${s.number}',
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Colors.white)),
                   ),
-                  child: Text('${s.number}',
-                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Colors.white)),
                 ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(s.name,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 17.5, height: 1.2, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
-              if (subtitle.isNotEmpty) ...[
-                const SizedBox(height: 3),
-                Text(subtitle, style: const TextStyle(fontSize: 13, color: Color(0xFF6B7378))),
               ],
-            ],
+            ),
           ),
-        ),
-      ],
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(s.name,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 17.5, height: 1.2, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(subtitle, style: const TextStyle(fontSize: 13, color: Color(0xFF6B7378))),
+                ],
+                if (r != null) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      const Icon(Icons.star_rounded, size: 16, color: AppColors.ratingGold),
+                      const SizedBox(width: 3),
+                      Text(r.value.toStringAsFixed(1),
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+                      if (r.count != null)
+                        Text(' · ${_thousands(r.count!)} review${r.count == 1 ? '' : 's'}',
+                            style: const TextStyle(fontSize: 12.5, color: Color(0xFF6B7378))),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const Icon(Icons.chevron_right_rounded, size: 24, color: Color(0xFFA2AAAF)),
+        ],
+      ),
     );
   }
 
-  Widget _facts() {
+  static String _thousands(int n) =>
+      n.toString().replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+$)'), (m) => '${m.group(1)},');
+
+  Widget _facts({required VoidCallback onMap}) {
     final t = _travel(s.fieldStartingWith('travel from'));
     final o = _opening(s);
     final openColor = switch (o.state) {
@@ -433,7 +509,9 @@ class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
       _OpenState.unknown => Icons.help_outline_rounded,
     };
     final cells = <Widget>[
-      _fact(Icons.schedule_rounded, s.field('arrival') ?? '–', 'Arrive'),
+      // The client asked for the map here instead of the arrival time (2026-12-22);
+      // the times are in "Your Timetable" under the stops.
+      _fact(Icons.map_rounded, 'Open', 'Map', onTap: onMap),
       _fact(Icons.hourglass_empty_rounded, s.field('time to spend') ?? '–', 'Stay'),
       _fact(t.walk ? Icons.directions_walk_rounded : Icons.directions_car_rounded, t.distance ?? t.minutes ?? '–',
           t.distance != null && t.minutes != null ? (t.walk ? '${t.minutes} walk' : t.minutes!) : 'Travel'),
@@ -455,8 +533,8 @@ class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
     );
   }
 
-  Widget _fact(IconData icon, String value, String label, {Color? color}) {
-    return Padding(
+  Widget _fact(IconData icon, String value, String label, {Color? color, VoidCallback? onTap}) {
+    final cell = Padding(
       padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 3),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -477,17 +555,19 @@ class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
         ],
       ),
     );
+    if (onTap == null) return cell;
+    return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(16), child: cell);
   }
 
   Widget _section(String title, IconData icon, String body) {
-    final open = _open.contains(title);
+    final open = !_closed.contains(title);
     return Container(
       decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0xFFEEF1F2)))),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            onTap: () => setState(() => open ? _open.remove(title) : _open.add(title)),
+            onTap: () => setState(() => open ? _closed.add(title) : _closed.remove(title)),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 2),
               child: Row(

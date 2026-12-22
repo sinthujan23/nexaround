@@ -81,6 +81,18 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
   // Details
   String _timeAvailable = '5 Hours';
   String _companions = 'Solo';
+  // The plan on screen was made in this sheet just now, so [_timeAvailable] is its time.
+  bool _resultFromThisSheet = false;
+
+  static final _timeLine = RegExp(r'\*\*Time Available:\*\*\s*([^,\n]+)');
+
+  /// The time the plan was made for (client, 2026-12-22: show it beside mood
+  /// and mode). Plans from the server carry it; one made just now also knows it.
+  String? get _planTime {
+    final m = _timeLine.firstMatch(_aiResult);
+    if (m != null) return m.group(1)!.trim();
+    return _resultFromThisSheet ? _timeAvailable : null;
+  }
 
   final List<Map<String, dynamic>> _moods = [
     {'label': 'Happy', 'icon': Icons.sentiment_very_satisfied_rounded},
@@ -423,7 +435,8 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
                             ),
                             const SizedBox(height: 3),
                             Text(
-                              'Mood: $_selectedMood · Mode: ${_selectedMode ?? 'Explore'}',
+                              'Mood: $_selectedMood · Mode: ${_selectedMode ?? 'Explore'}'
+                              '${_planTime != null ? ' · Time: $_planTime' : ''}',
                               style: const TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w500,
@@ -689,6 +702,7 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
       }
       setState(() {
         _aiResult = text;
+        _resultFromThisSheet = true;
         _planLocationName = currentLoc;
         _sheetState = SheetState.result;
       });
@@ -1212,6 +1226,7 @@ class _DiscoveryEngineSheetState extends State<DiscoveryEngineSheet> {
                               // Show results
                               setState(() {
                                 _aiResult = result;
+                                _resultFromThisSheet = false;
                                 _planLocationName = location;
                                 _selectedMode = mode;
                                 if (mood != null) _selectedMood = mood;

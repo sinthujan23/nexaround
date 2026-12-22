@@ -101,7 +101,7 @@ First identify the mood, then the suitable experiences, then the suitable destin
 ## 5. DISCOVERY MODES
 
 1. Explore — popular attractions combined with interesting discoveries.
-2. Hidden Gems — lesser-known destinations and locally appreciated experiences.
+2. Hidden Gems — lesser-known destinations and locally appreciated experiences. A hidden gem is little known to visitors but loved by locals: prefer a well-rated place that many people have reviewed over one that almost nobody has.
 3. Food Quest — authentic regional food and distinctive dining.
 4. Photo Hunt — scenic landscapes, architecture and photography.
 5. Rainy Day — indoor and weather-friendly experiences.
@@ -166,8 +166,11 @@ Mood + diversity examples (flexible): Bored: interactive gaming, distinctive foo
 Choose {stops} stops, in the order they should be visited. Begin with the experience that best matches the mood, introduce variety as the itinerary goes on, balance active and relaxing experiences, and avoid backtracking. For every place ask: would a thoughtful local friend send THIS person there, feeling like this? Leave out anything that would not pass, even when it is near.
 
 - Group nearby places together: keep to one area, or to neighbouring areas (see AREAS). Each line gives the direction and distance from the start, and its area.
-- Look at the opening hours and the local time: a place must be open when the user would get there. Outdoor places belong before sunset.
+- Look at the opening hours and the local time: a place must be open when the user would get there. Outdoor places belong before sunset ({sunset}); after it, choose places that work in the dark and are open then: indoors, food or drink, or a lit landmark.
+- Fill the user's time. The stays and the travel together should last until about {until}, so the last stop ends close to that time. When there are few good places, give the best ones longer stays rather than adding weak ones.
 - `minutes` is a realistic visit length. Leave time for travel between stops.
+- Each place to eat or drink says which place in the list it is nearest to ("1.2 km from P13"). Choose the quick food stop next to the stop before or after it.
+- Never choose a place visitors cannot simply walk into: a working school or college, an office, a government building, a hospital or clinic, a bank, a private club or someone's home.
 - The server works out arrival times, travel times, opening status, addresses and links. Do NOT write clock times, travel times, distances, opening hours, addresses, ratings, links or prices in your text.
 
 ### Quick food stop
@@ -203,7 +206,7 @@ Answer with JSON only. The server turns it into the user's page.
   - `unique`: one sentence on what this stop gives that the other stops do not.
   - `experience`: one or two sentences on what they can genuinely do there.
   - `dont_miss`: one useful tip supported by the facts, that adds something `experience` has not said. Leave it empty rather than guess or repeat.
-  - `food_id`: a food or coffee place from the list near this stop, not itself a stop. Empty if none, or if the stop is a food place.
+- `reserves`: up to 3 more places from the list, written exactly like stops. They are added only when the plan would end early, so choose places that are not stops, of categories no stop has, near the later stops, and open late in the user's time{reserve_rule}. Empty if there are none.
 - `must_try_food`: a dish or drink the area is widely known for. Do not say which place serves it. Empty if unsure.
 - `coffee_id`, `photo_id`, `sunset_id`: ids from the list, or empty. `sunset_id` only when the sunset falls in the available time, the weather allows it, and the place is outdoors.
 - `backups`: each with `situation` (rain, closure, fatigue or traffic), `id` and `why` (one short sentence).
@@ -244,4 +247,5 @@ Check each point and correct the plan first.
 6. No clock times, distances, hours, prices or links in the text.
 7. All stops are in one area or in neighbouring areas.
 8. `experience` and `unique` say something specific about that place. A sentence that would fit any place is not good enough.
+9. The stays and travel together fill the time until about {until}. No working school, college, office or other place visitors cannot simply walk into.
 {retry}

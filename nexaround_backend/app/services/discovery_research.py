@@ -28,8 +28,18 @@ RADIUS_M = 15_000
 MIN_REVIEWS = 50
 MIN_REVIEWS_GEMS = 15
 NEAR_M = 6_000              # moods that ask for little travel stay this close
+LONG_TRIP = 300             # minutes: from here further out, and a plan that runs into the evening
+NEAR_LONG_M = 10_000        # those moods on a long trip: 15 km brought Kochi's city sights, none of
+                            # Kottuvally's own (2026-12-22), as Google ranks the busy city first
 _NEAR_MOODS = {"stressed", "tired", "sad", "quiet day"}
 MIN_STAY = 30
+FILM_MINUTES = 120          # a cinema is a film: Bangkok got one for 55 minutes (2026-12-22)
+DUSK_WATER = 45             # a beach or a viewpoint is for the sunset: until 45 minutes after it
+EVENING_CLOSE = 19          # local hour: a museum or gallery whose hours are not listed is not planned
+                            # after this (Kottuvally's mural studio at 8 PM, 2026-12-22)
+FAMILY_HOME = 22            # local hour: a family day ends by then (Dubai, Full Day at 4 PM: 1:15 AM)
+DUSK_PARK = 15              # a park or a garden: out soon after sunset (a lonely solo traveller in
+                            # Nairobi's Central Park until 7:05 PM, sunset 6:37, 2026-12-22)
 MIN_RATING = 3.8
 PER_QUERY = 8
 # MET Norway requires the app's name on each request; the owner agreed to give it
@@ -67,7 +77,7 @@ OLD_MOODS = {"relaxed": "Stressed", "quiet day": "Stressed", "celebrating": "Hap
 
 _MODES = {
     "explore": (["top tourist attraction", "historical landmark"], ["museum", "historical landmark"]),
-    "hidden gems": (["small local museum", "historic house or secret garden"], ["small local museum", "historic house"]),
+    "hidden gems": (["local museum or heritage site", "historic house or secret garden"], ["small local museum", "historic house"]),
     "food quest": (["traditional local food restaurant", "food market"], ["traditional local food restaurant", "food market hall"]),
     "photo hunt": (["scenic viewpoint", "beautiful architecture"], ["beautiful architecture", "indoor garden or conservatory"]),
     "rainy day": (["museum", "aquarium or conservatory"], ["museum", "aquarium or conservatory"]),
@@ -148,6 +158,50 @@ _INDOOR = {"museum", "art_gallery", "aquarium", "library", "shopping_mall", "mov
 _PARTLY_OUT = re.compile(r"open[- ]?air|outdoor|\b(gardens?|ruins?|castles?|fort|fortress|park|farm|village|viewpoint|"
                          r"tower|rooftop|ship|railway|archaeological site|market|waterfront|harbou?r|promenade)\b", re.I)
 _VAGUE = {"point_of_interest", "establishment", "food", "store", "tourist_attraction", "service"}
+_ODD_TYPES = {"athletic_field", "sports_activity_location", "association_or_organization", "premise", "route"}
+_WATER_NAME = re.compile(r"\b(beach|view ?point|lake ?view|lakeshore|lakeside|backwaters?|waterfront|waterfall|"
+                         r"promenade|marine drive|riverside|seafront|bay|falls)\b", re.I)
+_OUTDOOR_NAME = re.compile(_WATER_NAME.pattern + r"|\b(gardens?|park|forest|hill ?top|meadow|padam)\b", re.I)
+# Places a visitor cannot simply walk into: a working college, an office, a bank.
+# A women's college in Aluva was a "sight" for a sad traveller (client, 2026-12-22).
+# A pitch is booked for a game, not visited: Kottuvally's "Beach Gateway Turf" at 9:15 PM (2026-12-22).
+_BOOKED = re.compile(r"\b(turf|futsal|box cricket|cricket nets?|badminton courts?)\b", re.I)
+_DAYTIME_KINDS = {"Museums and cultural discovery", "Art and galleries", "Books and libraries",
+                  "Workshops and creative activities"}
+_CINEMA = re.compile(r"\b(cinemas?|cineplex|multiplex|movie theat(?:er|re))\b", re.I)
+_NOT_FOR_VISITORS = {
+    "university", "school", "primary_school", "secondary_school", "preschool", "educational_institution",
+    "government_office", "local_government_office", "courthouse", "embassy", "police", "fire_station", "post_office",
+    "city_hall", "bank", "atm", "accounting", "insurance_agency", "lawyer", "doctor", "dentist", "dental_clinic",
+    "medical_lab", "medical_clinic", "pharmacy", "drugstore", "physiotherapist", "veterinary_care", "car_dealer",
+    "car_repair", "car_wash", "car_rental", "parking", "electric_vehicle_charging_station", "rest_stop",
+    "apartment_building", "housing_complex", "condominium_complex", "storage", "moving_company", "military_base",
+    "office", "manufacturer", "factory", "warehouse", "industrial_area",
+    # A community hall is for its members' events: Nairobi's Visa Oshwal Community Centre (2026-12-22).
+    "community_center", "wedding_venue",
+}
+_INSTITUTION = re.compile(
+    r"\b(college|school|universit(?:y|ies)|campus|polytechnic|secretariat|ministry|headquarters|collectorate|"
+    r"(?:head|branch|government|govt\.?|district|municipal|panchayat|village|registrar|post) office|"
+    r"court|police|hospital|clinic|bank|factory|company|pvt\.? ltd|private limited)\b", re.I)
+# Famous enough that visitors do go in: Trinity College Dublin, Stockholm City Hall.
+_VISITED = {"tourist_attraction", "historical_landmark", "historical_place", "cultural_landmark", "museum"}
+FAMOUS_REVIEWS = 1000
+
+
+_VISITOR_TYPES = _SIGHT | _FOOD | {t for _, types in _KINDS for t in types}
+
+
+def open_to_visitors(name: str, types: list, reviews: int) -> bool:
+    """Not a working college, office, clinic or the like, unless it is famous as a sight."""
+    main = types[0] if types else ""
+    if bool(set(types) & _VISITED) and reviews >= FAMOUS_REVIEWS:
+        return True
+    if main in _NOT_FOR_VISITORS or _BOOKED.search(name):
+        return False
+    clear = main and main not in _VAGUE and (main in _VISITOR_TYPES or main.endswith(("_museum", "_restaurant")))
+    return bool(clear) or not _INSTITUTION.search(name)
+
 
 _MASK = (
     "places.id,places.displayName,places.location,places.types,places.primaryType,places.formattedAddress,"
@@ -183,8 +237,16 @@ class Place:
             or main.endswith("_shop") and "food" in self.types
 
     @property
+    def _named_outdoors(self) -> bool:
+        """Google calls Kuzhupilly beach an "athletic field" and a viewpoint an
+        "attraction": the name says what it is when the type says little."""
+        main = self.types[0] if self.types else ""
+        return (main in _VAGUE or main in _ODD_TYPES or not main) and bool(_OUTDOOR_NAME.search(self.name))
+
+    @property
     def is_outdoor(self) -> bool:
-        return bool(set(self.types) & _OUTDOOR) and not self.is_food and "museum" not in self.types
+        return ((bool(set(self.types) & _OUTDOOR) or self._named_outdoors)
+                and not self.is_food and "museum" not in self.types)
 
     @property
     def kind(self) -> str:
@@ -198,6 +260,8 @@ class Place:
             return "Workshops and creative activities"
         if main.endswith("_museum"):
             return "Art and galleries" if main == "art_museum" else "Museums and cultural discovery"
+        if self._named_outdoors:
+            return "Scenic viewpoints and waterfronts" if _WATER_NAME.search(self.name) else "Nature and greenery"
         for label, types in _KINDS:
             if main in types:
                 return label
@@ -205,6 +269,15 @@ class Place:
             if label in _CLEAR_KINDS and set(self.types[1:]) & types:
                 return label
         return SIGHTS
+
+    @property
+    def is_film(self) -> bool:
+        main = self.types[0] if self.types else ""
+        return main == "movie_theater" or (main in _VAGUE and bool(_CINEMA.search(self.name)))
+
+    @property
+    def min_stay(self) -> int:
+        return FILM_MINUTES if self.is_film else MIN_STAY
 
     @property
     def is_sight(self) -> bool:
@@ -269,8 +342,9 @@ def drive_reach(minutes: int) -> tuple:
 def stop_range(minutes: int, drive: bool = False) -> tuple:
     if drive and minutes > 60:
         return (2, 3) if minutes <= 180 else (3, 4) if minutes <= 360 else (4, 6)
-    # The last one is left out when the times do not work.
-    return (1, 2) if minutes <= 60 else (4, 4) if minutes <= 180 else (5, 6) if minutes <= 360 else (6, 7)
+    # The last one is left out when the times do not work. Five hours may be
+    # four good stops with longer stays: six sent Kottuvally all over Kochi.
+    return (1, 2) if minutes <= 60 else (4, 4) if minutes <= 180 else (4, 6) if minutes <= 360 else (6, 7)
 
 
 def indoors_only(mode: str) -> bool:
@@ -278,7 +352,12 @@ def indoors_only(mode: str) -> bool:
     return (mode or "").strip().lower() == "rainy day"
 
 
-def queries(mood: str, mode: str, wet: bool, dark: bool, late: bool) -> list:
+EVENING_SEARCH = "illuminated landmark or night view"
+
+
+def queries(mood: str, mode: str, wet: bool, dark: bool, late: bool, evening: bool = False) -> list:
+    """`evening`: it is light now, but the time runs well past sunset, so the
+    later stops need places that work after dark (Kottuvally, 2026-12-22)."""
     i = 1 if wet or dark or late or indoors_only(mode) else 0
     mo = _MOODS.get((mood or "").strip().lower(), _MOODS["happy"])[i]
     key = (mode or "").strip().lower()
@@ -294,6 +373,10 @@ def queries(mood: str, mode: str, wet: bool, dark: bool, late: bool) -> list:
         first.append("top tourist attraction")     # never miss the place a town is known for
     elif not late:
         first.append(mo[2])                        # a third kind of place for the mood
+    if evening and not (wet or dark or late or indoors_only(mode)):
+        after_dark = _MOODS.get((mood or "").strip().lower(), _MOODS["happy"])[1]
+        first.append(next((q for q in after_dark if q not in first), after_dark[0]))
+        first.append(EVENING_SEARCH)
     first.append("bakery or dessert shop" if quest else "popular local restaurant or cafe")
     return list(dict.fromkeys(first))
 
@@ -355,6 +438,14 @@ def open_span(place: Place, start: datetime, end: datetime) -> Optional[tuple]:
         if hi - lo >= timedelta(minutes=MIN_STAY):
             return (a, b)
     return None
+
+
+def last_light(place: Place, sunset: Optional[datetime]) -> Optional[datetime]:
+    """When an outdoor stop must be over: a beach or a viewpoint is for the
+    sunset, a park or a garden is left soon after it."""
+    if sunset is None or not place.is_outdoor:
+        return None
+    return sunset + timedelta(minutes=DUSK_WATER if place.kind == "Scenic viewpoints and waterfronts" else DUSK_PARK)
 
 
 def clock(t: datetime) -> str:
@@ -522,6 +613,8 @@ def to_place(raw: dict, lat: float, lng: float) -> Optional[Place]:
         return None
     if primary:
         types = [primary] + [t for t in types if t != primary]
+    if not open_to_visitors(name, types, int(raw.get("userRatingCount") or 0)):
+        return None
     return Place(
         google_id=raw.get("id") or "", name=name, lat=loc["latitude"], lng=loc["longitude"],
         distance_m=metres(lat, lng, loc["latitude"], loc["longitude"]), types=types,
@@ -548,7 +641,9 @@ def shortlist(groups: list, *, start: datetime, end: datetime, sunset: Optional[
         return not (strict and gems and not p.is_food and p.reviews > 3000)
 
     def worth(p: Place) -> float:
-        return p.rating * 10 + min(math.log10(p.reviews + 1), 3 if gems else 4.5) * 4 - p.distance_m / 1000 * per_km - (4 if p.hours is None and not p.is_outdoor else 0)
+        return (p.rating * 10 + min(math.log10(p.reviews + 1), 3 if gems else 4.5) * 4 - p.distance_m / 1000 * per_km
+                - (4 if p.hours is None and not p.is_outdoor else 0)
+                + (3 if p.is_sight or p.kind != SIGHTS else 0))   # a real sight before a plain listing
 
     for strict in (True, False):
         out, seen = [], set()
@@ -655,13 +750,35 @@ async def collect_drive(*, lat: float, lng: float, minutes: int, near: bool, low
     return Research(now, until, minutes, sunset, weather, places, sunset_local(lat, lng, now, offset, rise=True), True)
 
 
+FEW = 3
+
+
+async def _plainer(asked: list, found: list, lat: float, lng: float, radius: int, key: str) -> list:
+    """Google finds nothing for "waterfront promenade or beach" near Kottuvally,
+    with two beaches there (2026-12-22): a search with "or" that found little is
+    asked once more with its last words alone ("beach")."""
+    again = [i for i, (q, f) in enumerate(zip(asked, found))
+             if " or " in q and not isinstance(f, BaseException) and len(f) < FEW]
+    if not again:
+        return found
+    more = await asyncio.gather(*(_search(asked[i].split(" or ")[-1], lat, lng, radius, key) for i in again),
+                                return_exceptions=True)
+    found = list(found)
+    for i, m in zip(again, more):
+        if not isinstance(m, BaseException):
+            ids = {x.get("id") for x in found[i]}
+            found[i] = found[i] + [x for x in m if x.get("id") not in ids]
+    return found
+
+
 async def collect(*, lat: float, lng: float, mood: str, mode: str, time_available: str,
                   user_weather: str, api_key: str, fallback_now: Optional[datetime] = None,
-                  country: Optional[str] = None, drive: bool = True) -> Research:
+                  country: Optional[str] = None, drive: bool = True, companions: str = "") -> Research:
     minutes = minutes_available(time_available)
     radius = reach(minutes)
+    # Five hours and more are not filled 6 km from home (Kottuvally, 2026-12-22).
     if (mood or "").strip().lower() in _NEAR_MOODS and not (mode or "").lower().startswith("scenic"):
-        radius = min(radius, NEAR_M)
+        radius = min(radius, NEAR_LONG_M if minutes >= LONG_TRIP else NEAR_M)
     weather = await fetch_weather(lat, lng, minutes)
     if weather is None:
         weather = told_weather(user_weather)
@@ -682,8 +799,11 @@ async def collect(*, lat: float, lng: float, mood: str, mode: str, time_availabl
             r = None
         if r:
             return r
-    asked = queries(mood, mode, weather.wet, dark, late)
+    evening = (minutes >= LONG_TRIP and dusk is not None and not (dark or late)
+               and guess + timedelta(minutes=minutes) > dusk + timedelta(minutes=60))
+    asked = queries(mood, mode, weather.wet, dark, late, evening)
     found = await asyncio.gather(*(_search(q, lat, lng, radius, api_key) for q in asked), return_exceptions=True)
+    found = await _plainer(asked, found, lat, lng, radius, api_key)
     asked = [q for q, r in zip(asked, found) if not isinstance(r, BaseException)]
     raws = [r for r in found if not isinstance(r, BaseException)]
     if not raws:
@@ -692,6 +812,10 @@ async def collect(*, lat: float, lng: float, mood: str, mode: str, time_availabl
     now = (datetime.now(timezone.utc).replace(tzinfo=None, second=0, microsecond=0) + timedelta(minutes=offset)
            if offset is not None else (fallback_now or guess.replace(second=0, microsecond=0)))
     until = now + timedelta(minutes=minutes)
+    home = now.replace(hour=FAMILY_HOME, minute=0)
+    if ((mode or "").strip().lower().startswith("family") or (companions or "").strip().lower() == "family") \
+            and now <= home - timedelta(minutes=60) and until > home:
+        until = home
     sunset = sunset_local(lat, lng, now, offset if offset is not None else round(lng / 15) * 60)
     groups, low = [], (mood or "").strip().lower() in _LOW_MOODS
     for q, g in zip(asked, raws):
@@ -711,6 +835,8 @@ def describe(p: Place, lat: float, lng: float, now: datetime, until: datetime) -
     """One place, as the model sees it."""
     turn = _bearing(p, lat, lng)
     kinds = [t.replace("_", " ") for t in p.types if t not in _VAGUE][:3] or ["attraction"]
+    if p._named_outdoors:      # not "athletic field": the model wrote of sports on Kuzhupilly beach
+        kinds = [_OUTDOOR_NAME.search(p.name).group(0).lower()]
     bits = [f"{p.id} | {p.name} | category: {p.kind} | {', '.join(kinds)}",
             f"{p.distance_m / 1000:.1f} km {_COMPASS[round(turn / 45) % 8]}",
             "outdoors" if p.is_outdoor else "food or drink" if p.is_food else "indoors" if p.is_indoor else ""]
@@ -721,8 +847,14 @@ def describe(p: Place, lat: float, lng: float, now: datetime, until: datetime) -
         bits.append("open 24 hours")
     else:
         bits.append(f"open {clock(span[0])} to {clock(span[1])}")
+        if span[1] < until:          # the model is poor at "3:52 PM, closes 5 PM"
+            left = int((span[1] - max(now, span[0])).total_seconds() // 60)
+            bits[-1] += f" (only {left // 60} h {left % 60} min left after it opens)" if span[0] > now \
+                else f" (closes in {left // 60} h {left % 60} min)" if left >= 60 else f" (closes in {left} min)"
     if p.rating:
         bits.append(f"rated {p.rating:.1f} by {p.reviews}")
+    if p.is_film:
+        bits.append("a film takes about 2 hours")
     if p.children:
         bits.append("good for children")
     if p.is_food and p.outdoor_seating:
@@ -796,15 +928,22 @@ def schedule(stops: list, legs: list, r: Research) -> tuple:
         end = r.until
         if i == len(stops) - 1 and len(legs) > len(stops):
             end -= timedelta(minutes=legs[-1]["min"])
+        need = place.min_stay
         if place.hours is not None:
-            slot = next(((a, b) for a, b in place.hours if b - max(a, arrive) >= timedelta(minutes=MIN_STAY)), None)
+            slot = next(((a, b) for a, b in place.hours if b - max(a, arrive) >= timedelta(minutes=need)), None)
             if slot is None or (i and slot[0] - arrive > timedelta(minutes=30)):
                 return out, i
             arrive, end = max(arrive, slot[0]), min(end, slot[1])
         if place.is_outdoor and r.sunset and not (r.sunrise or r.now) <= arrive <= r.sunset + timedelta(minutes=10):
             return out, i
+        light = last_light(place, r.sunset)
+        if light and arrive < light:
+            end = min(end, light)
+        if place.hours is None and not place.is_food and (place.is_indoor or place.kind in _DAYTIME_KINDS):
+            end = min(end, arrive if arrive.hour < 5 else arrive.replace(hour=EVENING_CLOSE, minute=0))
         stay = min(minutes, int((end - arrive).total_seconds() // 60) // 5 * 5)
-        if stay < MIN_STAY or (i and stay < leg["min"] and not r.drive):
+        # Not a longer drive than the visit; a meal on the way may be twice as far.
+        if stay < need or (i and stay < leg["min"] / (2 if place.is_food else 1) and not r.drive):
             return out, i
         out.append((arrive, stay))
         t = arrive + timedelta(minutes=stay)
@@ -840,16 +979,11 @@ def best_order(stops: list, start: tuple, r: Research) -> list:
     return list(stops)
 
 
-async def plan_route(stops: list, r: Research, lat: float, lng: float, key: str) -> tuple:
-    """The stops that can really be done, with their legs and times. A stop that
-    would be closed, dark or too late in every order is left out."""
-    start = (lat, lng)
-
-    def points(ss):
-        return _points(ss, start, r)
-
+def feasible(stops: list, r: Research, start: tuple) -> list:
+    """The most stops that can be done in some order, by our own estimate of the
+    roads. A stop that would be closed, dark or too late in every order goes."""
     def works(ss):
-        pts = points(ss)
+        pts = _points(ss, start, r)
         return schedule(ss, [estimate_leg(a, b, r.drive) for a, b in zip(pts, pts[1:])], r)[1] is None
 
     # When not everything fits, the least known place goes, never simply the
@@ -863,16 +997,32 @@ async def plan_route(stops: list, r: Research, lat: float, lng: float, key: str)
             stops = [(p, min(m, cap)) for p, m in stops]
             if works(best_order(stops, start, r)):
                 break
-    kept: list = []
     for size in range(len(stops), 0, -1):
         for group in sorted(itertools.combinations(stops, size), key=worth, reverse=True):
             order = best_order(list(group), start, r)
             if works(order):
-                kept = order
-                break
-        if kept:
-            break
-    stops = kept
+                return order
+    return []
+
+
+def covered(stops: list, r: Research, start: tuple) -> int:
+    """Minutes of the user's time a plan fills, by our own estimate."""
+    pts = _points(stops, start, r)
+    times, _ = schedule(stops, [estimate_leg(a, b, r.drive) for a, b in zip(pts, pts[1:])], r)
+    if not times:
+        return 0
+    return int((times[-1][0] + timedelta(minutes=times[-1][1]) - r.now).total_seconds() // 60)
+
+
+async def plan_route(stops: list, r: Research, lat: float, lng: float, key: str) -> tuple:
+    """The stops that can really be done, with their legs and times. A stop that
+    would be closed, dark or too late in every order is left out."""
+    start = (lat, lng)
+
+    def points(ss):
+        return _points(ss, start, r)
+
+    stops = feasible(stops, r, start)
     if not stops:
         return [], [], []
     if r.drive:

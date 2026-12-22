@@ -159,7 +159,7 @@ def test_unchecked_words_are_taken_out():
 
 def test_the_number_of_stops_follows_the_time_and_the_list():
     ps = [place(f"P{i}") for i in range(3)]
-    assert W._stops(research(ps)) == (3, 3) and R.stop_range(300) == (5, 6) and W._schema(3, 3)["properties"]["stops"]["minItems"] == "3"
+    assert W._stops(research(ps)) == (3, 3) and R.stop_range(300) == (4, 6) and W._schema(3, 3)["properties"]["stops"]["minItems"] == "3"
     assert "minItems" not in W._SCHEMA["properties"]["stops"]
 
 
