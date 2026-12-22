@@ -243,7 +243,7 @@ class NearbuzzService {
     } catch (_) {}
 
     if (!force && entry != null && _stillGood(entry, here)) {
-      return _publish(NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>));
+      return _publish(NearbuzzResult.fromJson(_named(entry['data'] as Map<String, dynamic>, here, picked != null)));
     }
     if (here == null) {
       return entry == null ? null : _publish(NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>));
@@ -261,11 +261,7 @@ class NearbuzzService {
       if (data is! Map<String, dynamic>) return null;
       // The place changed while this was asked: the newer answer follows.
       if (_picked() != picked) return NearbuzzResult.fromJson(data);
-      if (picked != null) {
-        // The name EXPLORING shows ("Fort Kochi"), not the area's own name.
-        final name = CacheService.getLastFetchLocationName();
-        if (name != null && name.isNotEmpty) data['place'] = name;
-      }
+      _named(data, here, picked != null);
       await prefs.setString(cacheKey, jsonEncode({
         'saved_at': DateTime.now().millisecondsSinceEpoch,
         'lat': here.$1,
@@ -277,6 +273,25 @@ class NearbuzzService {
       debugPrint('NearBuzz: $e');
       return entry == null ? null : _publish(NearbuzzResult.fromJson(entry['data'] as Map<String, dynamic>));
     }
+  }
+
+  /// Shows the name Home's EXPLORING badge shows ("Kottuvally"), not the
+  /// server area's own name ("Puthiyedam"), when it is the same spot: a picked
+  /// place, or the phone within [movedM] of where Home last looked (TL,
+  /// 2026-12-22).
+  static Map<String, dynamic> _named(Map<String, dynamic> data, (double, double)? here, bool picked) {
+    final name = CacheService.getLastFetchLocationName()?.trim();
+    if (name == null || name.isEmpty || name == 'Locating...' || name == 'Unknown' || name == 'Location unavailable') {
+      return data;
+    }
+    if (!picked) {
+      final lat = CacheService.getLastFetchLat();
+      final lng = CacheService.getLastFetchLng();
+      if (here == null || lat == null || lng == null) return data;
+      if (geo.Geolocator.distanceBetween(lat, lng, here.$1, here.$2) > movedM) return data;
+    }
+    data['place'] = name;
+    return data;
   }
 
   static bool _stillGood(Map<String, dynamic> entry, (double, double)? here) {
