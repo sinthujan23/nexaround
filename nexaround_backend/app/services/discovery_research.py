@@ -180,6 +180,9 @@ _NOT_FOR_VISITORS = {
     # A community hall is for its members' events: Nairobi's Visa Oshwal Community Centre (2026-12-22).
     "community_center", "wedding_venue",
 }
+# A shop is for buying, not a stop: Google calls Aluva's "Back Water Aquatics -
+# Aquascaping and Aquarium Shop" a pet store that is also an "aquarium" (client, 2026-12-22).
+_SHOP_NAME = re.compile(r"\b(shops?|stores?|showrooms?|boutiques?)\b", re.I)
 _INSTITUTION = re.compile(
     r"\b(college|school|universit(?:y|ies)|campus|polytechnic|secretariat|ministry|headquarters|collectorate|"
     r"(?:head|branch|government|govt\.?|district|municipal|panchayat|village|registrar|post) office|"
@@ -192,12 +195,34 @@ FAMOUS_REVIEWS = 1000
 _VISITOR_TYPES = _SIGHT | _FOOD | {t for _, types in _KINDS for t in types}
 
 
+def food_types(types: list) -> bool:
+    """A place to eat or drink, by what Google calls it first."""
+    main = types[0] if types else ""
+    return main in _FOOD or main.endswith(("_restaurant", "_bar", "_house")) and main not in {"opera_house"} \
+        or main.endswith("_shop") and "food" in types
+
+
+_SHOPS_TO_SEE = (dict(_KINDS)["Shopping and markets"] | dict(_KINDS)["Books and libraries"]) - {"store"}
+_THINGS_TO_DO = _VISITOR_TYPES - _FOOD - _SHOPS_TO_SEE - {"store"}
+
+
+def is_shop(name: str, types: list) -> bool:
+    """A shop by its main type or its name; not a café, a bookshop, a mall or a market."""
+    main = types[0] if types else ""
+    if food_types(types) or main in _SHOPS_TO_SEE or "food" in types:
+        return False
+    return main.endswith(("_store", "_shop")) or bool(_SHOP_NAME.search(name))
+
+
 def open_to_visitors(name: str, types: list, reviews: int) -> bool:
-    """Not a working college, office, clinic or the like, unless it is famous as a sight."""
+    """Not a working college, office, clinic, shop or the like, unless it is famous as a sight."""
     main = types[0] if types else ""
     if bool(set(types) & _VISITED) and reviews >= FAMOUS_REVIEWS:
         return True
     if main in _NOT_FOR_VISITORS or _BOOKED.search(name):
+        return False
+    # Unless it is also a well-known thing to do: Cape Town's Scratch Patch and Cave Golf is a "jewelry store".
+    if is_shop(name, types) and not (reviews >= FAMOUS_REVIEWS and set(types[1:]) & _THINGS_TO_DO):
         return False
     clear = main and main not in _VAGUE and (main in _VISITOR_TYPES or main.endswith(("_museum", "_restaurant")))
     return bool(clear) or not _INSTITUTION.search(name)
@@ -232,9 +257,7 @@ class Place:
 
     @property
     def is_food(self) -> bool:
-        main = self.types[0] if self.types else ""
-        return main in _FOOD or main.endswith(("_restaurant", "_bar", "_house")) and main not in {"opera_house"} \
-            or main.endswith("_shop") and "food" in self.types
+        return food_types(self.types)
 
     @property
     def _named_outdoors(self) -> bool:

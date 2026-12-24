@@ -312,6 +312,21 @@ def _span(arrive, stay) -> str:
     return f"{R.clock(arrive)} – {R.clock(arrive + timedelta(minutes=stay))}"
 
 
+# Every stop has a "Don't Miss" (client, 2026-12-24). When the model has none, a
+# plain tip for that kind of place, which claims nothing about the place itself.
+_TIPS = {
+    R.FOOD_KIND: "Ask the staff what they would recommend.",
+    "Scenic viewpoints and waterfronts": "Take a little time to watch the water and the landscape around it.",
+    "Nature and greenery": "Walk slowly and stop for a few minutes to look around.",
+    "Historical and heritage exploration": "Look closely at the old details of the place.",
+    "Museums and cultural discovery": "Ask at the entrance which part is the highlight.",
+    "Art and galleries": "Choose one work and spend a few minutes with it.",
+    "Animals and aquariums": "Spend a few minutes watching the animals up close.",
+    "Books and libraries": "Browse a shelf you would not usually pick.",
+}
+_TIP = "Take a few minutes to look around before you move on."
+
+
 def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, links: bool,
            food_stop: bool = False, time_available: str = "") -> str:
     by_id = {p.id: p for p in r.places}
@@ -338,8 +353,8 @@ def render(a: dict, r: R.Research, stops: list, legs: list, times: list, *, link
                            ("unique", "Unique Experience"), ("experience", "Experience")):
             if _clean(s.get(key)):
                 out.append(f"* **{label}:** {_honest(s[key])}")
-        if p.summary and _clean(s.get("dont_miss")):      # with no facts a tip is only filler
-            out.append(f"* **Don't Miss:** {_honest(s['dont_miss'])}")
+        tip = _honest(s.get("dont_miss")) if _clean(s.get("dont_miss")) else ""
+        out.append(f"* **Don't Miss:** {tip or _TIPS.get(p.kind, _TIP)}")
         out.append(f"* **Opening Status:** {R.hours_text(p, arrive)}")
         if _rating(p):
             out.append(f"* **Google Rating:** {_rating(p)}")
@@ -654,9 +669,13 @@ async def place_food(stops: list, legs: list, times: list, r: R.Research, start:
     if not sights:
         return same
     searched, end, google = {}, _end(times, legs, r), [0]
+    i = stops.index(food) if food else 0
+    around = [stops[j][0] for j in (i - 1, i + 1) if 0 <= j < len(stops)] if food else []
+    far = bool(around) and min(_km(food[0], q) for q in around) > FOOD_NEAR_KM
 
     async def routed(order):
-        if google[0] >= 2:
+        # Two tries for dinner leave one for swapping a far food stop (Kottuvally, 2026-12-24).
+        if google[0] >= 3:
             return None
         google[0] += 1
         pts = R._points(order, start, r)
@@ -678,15 +697,16 @@ async def place_food(stops: list, legs: list, times: list, r: R.Research, start:
                 t = _fits(sights + [(q, stay)], r, start)
                 if t and _is_dinner(t[-1]) and t[-1][1] == stay:
                     got = await routed(sights + [(q, stay)])
-                    if got and _is_dinner(got[2][-1]) and _end(got[2], got[1], r) >= end:
+                    # A far food stop makes the day look longer only by its drive: Kottuvally's
+                    # dinner by the beach was turned down for ending 5 minutes before a café 19 km
+                    # away (2026-12-24).
+                    if got and _is_dinner(got[2][-1]) and (far or _end(got[2], got[1], r) >= end):
                         return (*got, take(q))
                     break
     # A missing food stop, or one far from the stops around it: the best place
     # to eat near them, in the middle of the plan if it fits there.
     if food:
-        i = stops.index(food)
-        around = [stops[j][0] for j in (i - 1, i + 1) if 0 <= j < len(stops)]
-        if not around or min(_km(food[0], q) for q in around) <= FOOD_NEAR_KM:
+        if not far:
             return same
     elif len(sights) >= 7:
         weakest = min(range(1, len(sights)), key=lambda j: R.fame(sights[j][0]))
@@ -700,7 +720,7 @@ async def place_food(stops: list, legs: list, times: list, r: R.Research, start:
                 got = await routed(order)
                 if got:
                     return (*got, take(q))
-                if google[0] >= 2:
+                if google[0] >= 3:
                     return same
     return same
 
@@ -713,8 +733,11 @@ def _food_text(p: R.Place, dinner: bool) -> dict:
             else "A short sit-down break to eat and rest.",
             "why_category": "It is close to your last stop, so there is no long drive to eat." if dinner
             else "It is close to the stops around it, so there is no detour.",
+            "unique": "Your dinner stop, close to where the day ends." if dinner
+            else "The one sit-down meal on your route.",
             "experience": "Sit down for dinner before you head back." if dinner
-            else "Sit down for a quick meal or a snack."}
+            else "Sit down for a quick meal or a snack.",
+            "dont_miss": _TIPS[R.FOOD_KIND]}
 
 
 def keep_different(chosen: list, mode: str, food_stop: bool) -> list:

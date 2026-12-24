@@ -193,13 +193,14 @@ def test_sunrise():
     assert abs(R.sunset_local(51.5, -0.12, NOW, 0, rise=True) - datetime(2026, 12, 21, 8, 4)) < timedelta(minutes=6)
 
 
-def test_a_tip_needs_facts():
+def test_every_stop_has_a_tip():
+    # Client 2026-12-24: "Don't miss" on every stop, also with no Google summary.
     p, r = place("P1", "Tate"), research([])
-    a = _answer(); a["stops"][0]["dont_miss"] = "Look around."
+    a = _answer(); a["stops"][0]["dont_miss"] = "Start on the top floor."
     args = (r, [(p, 60)], [{"mode": "walk", "min": 5, "m": 400}], [(NOW, 60)])
-    assert "Don't Miss" not in W.render(a, *args, links=False)
-    p.summary = "Modern art."
-    assert "Don't Miss" in W.render(a, *args, links=False)
+    assert "* **Don't Miss:** Start on the top floor." in W.render(a, *args, links=False)
+    a["stops"][0]["dont_miss"] = ""
+    assert f"* **Don't Miss:** {W._TIPS.get(p.kind, W._TIP)}" in W.render(a, *args, links=False)
 
 
 def test_seven_stops_are_ordered_quickly():

@@ -205,7 +205,7 @@ Answer with JSON only. The server turns it into the user's page.
   - `why_category`: one sentence on why this kind of place suits the mood.
   - `unique`: one sentence on what this stop gives that the other stops do not.
   - `experience`: one or two sentences on what they can genuinely do there.
-  - `dont_miss`: one useful tip supported by the facts, that adds something `experience` has not said. Leave it empty rather than guess or repeat.
+  - `dont_miss`: one useful tip that adds something `experience` has not said, for every stop. When the facts say little, give a simple tip on how to enjoy this kind of place (like "Take a little time to watch the water and the landscape around it"), and claim nothing about the place that the facts do not support.
 - `reserves`: up to 3 more places from the list, written exactly like stops. They are added only when the plan would end early, so choose places that are not stops, of categories no stop has, near the later stops, and open late in the user's time{reserve_rule}. Empty if there are none.
 - `must_try_food`: a dish or drink the area is widely known for. Do not say which place serves it. Empty if unsure.
 - `coffee_id`, `photo_id`, `sunset_id`: ids from the list, or empty. `sunset_id` only when the sunset falls in the available time, the weather allows it, and the place is outdoors.

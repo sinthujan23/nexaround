@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:nexaround_app/app/theme/app_colors.dart';
-import 'package:nexaround_app/features/attractions/presentation/pages/attraction_detail_page.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// "Where Should I Go" plan, stop cards (design E3, client 2026-12-22).
 ///
@@ -123,9 +122,6 @@ _Travel _travel(String? text) {
 }
 
 String _plain(String text) => text.replaceAllMapped(_mdLink, (m) => m.group(1)!);
-
-final _mapPosition = RegExp(r'[?&]query=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)');
-final _mapPlaceId = RegExp(r'[?&]query_place_id=([^&\s)]+)');
 
 class _Rating {
   _Rating(this.value, this.count);
@@ -282,8 +278,7 @@ class DiscoveryStopCard extends StatefulWidget {
 
   final DiscoveryStop stop;
 
-  /// Opens a link: map links on our own map (with the place name), websites
-  /// in the browser.
+  /// Opens the stop's website. The stop's map opens in Google Maps.
   final void Function(String url, String? name) onOpenLink;
 
   @override
@@ -291,41 +286,22 @@ class DiscoveryStopCard extends StatefulWidget {
 }
 
 class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
-  // Every section starts open (client, 2026-12-22); these were folded by the user.
-  final Set<String> _closed = {};
-  bool _busy = false;
-
   DiscoveryStop get s => widget.stop;
 
-  /// The stop's own details page (photos, rating, reviews, hours, directions),
-  /// inside the app, from the place id and position in its Google Maps link
-  /// (client, 2026-12-22: "make the name clickable and open the map details").
-  void _openDetails(String mapsUrl, String? category) {
-    final url = Uri.decodeFull(mapsUrl);
-    final pos = _mapPosition.firstMatch(url);
-    final id = _mapPlaceId.firstMatch(url)?.group(1);
-    if (pos == null && id == null) {
-      widget.onOpenLink(mapsUrl, s.name); // an older plan: find it by name on our map
-      return;
+  /// The stop in the Google Maps app, on its place page (details, photos,
+  /// reviews, directions), or in the browser without the app. Client,
+  /// 2026-12-24: users know Google Maps, so the name and Map open it.
+  Future<void> _openGoogleMaps(String mapsUrl) async {
+    final uri = Uri.tryParse(mapsUrl);
+    if (uri == null) return;
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalNonBrowserApplication)) return;
+    } catch (_) {}
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (e) {
+      debugPrint('Google Maps launch failed: $e');
     }
-    if (_busy) return;
-    _busy = true;
-    final r = _rating(s);
-    Navigator.of(context)
-        .push(MaterialPageRoute(
-          builder: (_) => AttractionDetailPage(
-            id: id,
-            name: s.name,
-            category: category ?? (s.quickFood ? 'Restaurant' : 'Attraction'),
-            rating: r?.value ?? 0,
-            reviewCount: r?.count,
-            distance: _travel(s.fieldStartingWith('travel from')).distance ?? '',
-            emoji: '📍',
-            latitude: pos == null ? null : double.tryParse(pos.group(1)!),
-            longitude: pos == null ? null : double.tryParse(pos.group(2)!),
-          ),
-        ))
-        .whenComplete(() => _busy = false);
   }
 
   @override
@@ -338,22 +314,18 @@ class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
     final subtitle = s.quickFood
         ? [dinner ? 'Dinner' : 'Quick food stop', if (specialty != null) specialty].join(' · ')
         : [if (category != null) category, if (specialty != null) specialty].join(' · ');
-    final unique = s.field('unique experience') ?? s.field('experience');
 
-    final sections = <(String, IconData, String)>[
-      if (s.field('mood connection') != null || s.fieldStartingWith('why this') != null)
-        ('Why go here', Icons.lightbulb_rounded,
-            [s.field('mood connection'), s.fieldStartingWith('why this')].whereType<String>().join('\n\n')),
-      if (s.field('experience') != null && unique != s.field('experience'))
-        ('What to do', Icons.directions_walk_rounded, s.field('experience')!),
-      if (s.field("don't miss") != null) ("Don't miss", Icons.star_rounded, s.field("don't miss")!),
-      if (s.field('location') != null || s.field('research sources') != null)
-        ('Address', Icons.place_rounded,
-            [
-              if (s.field('location') != null) s.field('location')!,
-              if (s.field('research sources') != null) '*Checked on: ${s.field('research sources')}*',
-            ].join('\n\n')),
-    ];
+    // The client's list for every stop, in the client's order and wording (2026-12-24).
+    final details = <(String, IconData, String?)>[
+      ('Time to spend', Icons.hourglass_empty_rounded, s.field('time to spend')),
+      ('Mood connection', Icons.favorite_rounded, s.field('mood connection')),
+      ('Experience category', look.icon, category),
+      ('Why this category', Icons.lightbulb_rounded, s.fieldStartingWith('why this')),
+      ('Unique experience', Icons.auto_awesome_rounded, s.field('unique experience')),
+      ("Don't miss", Icons.star_rounded, s.field("don't miss")),
+      ('Address', Icons.place_rounded, s.field('location')),
+    ].where((d) => d.$3 != null).toList();
+    final sources = s.field('research sources');
 
     final mapsUrl = _linkUrl(s.field('google maps')) ??
         'https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent([s.name, s.field('location') ?? ''].join(' '))}';
@@ -376,21 +348,19 @@ class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _header(look, subtitle, onTap: () => _openDetails(mapsUrl, category)),
+          _header(look, subtitle, onTap: () => _openGoogleMaps(mapsUrl)),
           const SizedBox(height: 12),
-          _facts(onMap: () => widget.onOpenLink(mapsUrl, s.name)),
-          if (unique != null) ...[
-            const SizedBox(height: 12),
-            Text(_plain(unique),
-                style: const TextStyle(fontSize: 14, height: 1.45, color: Color(0xFF2B3237), fontWeight: FontWeight.w500)),
-          ],
-          const SizedBox(height: 6),
-          for (final sec in sections) _section(sec.$1, sec.$2, sec.$3),
+          _facts(onMap: () => _openGoogleMaps(mapsUrl)),
+          const SizedBox(height: 4),
+          for (var i = 0; i < details.length; i++)
+            _detail(details[i].$1, details[i].$2, details[i].$3!,
+                note: details[i].$1 == 'Address' && sources != null ? 'Checked on: $sources' : null,
+                last: i == details.length - 1),
           const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
-                child: _button(Icons.map_rounded, 'View on map', filled: true, onTap: () => widget.onOpenLink(mapsUrl, s.name)),
+                child: _button(Icons.map_rounded, 'View on map', filled: true, onTap: () => _openGoogleMaps(mapsUrl)),
               ),
               if (siteUrl != null) ...[
                 const SizedBox(width: 8),
@@ -559,56 +529,35 @@ class _DiscoveryStopCardState extends State<DiscoveryStopCard> {
     return InkWell(onTap: onTap, borderRadius: BorderRadius.circular(16), child: cell);
   }
 
-  Widget _section(String title, IconData icon, String body) {
-    final open = !_closed.contains(title);
+  /// One labelled line of the client's list: the label over its text.
+  Widget _detail(String label, IconData icon, String text, {String? note, bool last = false}) {
     return Container(
-      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0xFFEEF1F2)))),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 2),
+      decoration: BoxDecoration(
+        border: last ? null : const Border(bottom: BorderSide(color: Color(0xFFEEF1F2))),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          InkWell(
-            onTap: () => setState(() => open ? _closed.add(title) : _closed.remove(title)),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 2),
-              child: Row(
-                children: [
-                  Icon(icon, size: 20, color: AppColors.brandGreen),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(title,
-                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
-                  ),
-                  AnimatedRotation(
-                    turns: open ? 0.5 : 0,
-                    duration: const Duration(milliseconds: 200),
-                    child: const Icon(Icons.expand_more_rounded, size: 22, color: Color(0xFFA2AAAF)),
-                  ),
-                ],
-              ),
-            ),
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(icon, size: 19, color: AppColors.brandGreen),
           ),
-          AnimatedSize(
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOut,
-            alignment: Alignment.topCenter,
-            child: open
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(32, 0, 4, 12),
-                    child: MarkdownBody(
-                      data: body,
-                      styleSheet: MarkdownStyleSheet(
-                        p: const TextStyle(fontSize: 14, height: 1.45, color: Color(0xFF2B3237)),
-                        em: const TextStyle(fontSize: 12.5, color: Color(0xFF80888D), fontStyle: FontStyle.normal),
-                        a: const TextStyle(color: AppColors.brandGreen, fontWeight: FontWeight.w700),
-                      ),
-                      onTapLink: (text, href, title) {
-                        if (href != null && (href.startsWith('https://') || href.startsWith('http://'))) {
-                          widget.onOpenLink(href, text);
-                        }
-                      },
-                    ),
-                  )
-                : const SizedBox(width: double.infinity),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label,
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+                const SizedBox(height: 3),
+                Text(_plain(text), style: const TextStyle(fontSize: 14, height: 1.45, color: Color(0xFF2B3237))),
+                if (note != null) ...[
+                  const SizedBox(height: 4),
+                  Text(note, style: const TextStyle(fontSize: 12.5, height: 1.4, color: Color(0xFF80888D))),
+                ],
+              ],
+            ),
           ),
         ],
       ),

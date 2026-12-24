@@ -321,6 +321,26 @@ def test_a_pitch_you_book_is_not_a_stop():
     assert R.open_to_visitors("Kuzhupilly beach", ["athletic_field", "sports_activity_location"], 1259)
 
 
+def test_a_shop_is_not_a_stop():
+    # Aluva, Sad + Hidden Gems, 2026-12-22: the client's "First one is a shop".
+    raw = {"id": "ChIJkTCkTt4NCDsRbrqWPzfSAwA", "displayName": {"text": "Back Water Aquatics - Aquascaping and Aquarium Shop"},
+           "location": {"latitude": 10.0696, "longitude": 76.3304}, "primaryType": "pet_store",
+           "types": ["aquarium", "pet_store", "point_of_interest", "service", "store", "establishment"],
+           "userRatingCount": 385}
+    assert R.to_place(raw, 10.07, 76.33) is None
+    assert not R.open_to_visitors("Reef Aquarium Shop", ["aquarium", "point_of_interest"], 200)
+    assert not R.open_to_visitors("Kochi Barber Shop", ["barber_shop", "point_of_interest"], 120)
+    assert not R.open_to_visitors("The Great Eastern Home", ["furniture_store", "home_goods_store"], 301)
+    assert R.open_to_visitors("Scratch Patch and Cave Golf", ["jewelry_store", "golf_course", "athletic_field"], 1650)
+    assert R.open_to_visitors("Indian Coffee House", ["coffee_shop", "cafe"], 900)
+    assert R.open_to_visitors("Fresh Juice Shop", ["juice_shop", "food", "point_of_interest"], 80)
+    assert R.open_to_visitors("Chickoos Restaurant & Coffee Shop", ["south_indian_restaurant"], 805)
+    assert R.open_to_visitors("Steak House Shop", ["steak_house"], 300)
+    assert R.open_to_visitors("DC Books Store", ["book_store"], 400)
+    assert R.open_to_visitors("Lulu Mall", ["shopping_mall"], 50000)
+    assert R.open_to_visitors("The Shops at Columbus Circle", ["shopping_mall"], 9000)
+
+
 def test_a_gallery_without_hours_is_not_planned_at_night():
     studio = place("P1", "Mural Studio", 1, types=("art_gallery", "art_studio"))
     r = research([studio], minutes=300)
@@ -366,3 +386,45 @@ def test_a_family_day_ends_by_ten_at_night(monkeypatch):
 
 def test_quiet_before_a_hyphenated_word_goes_too():
     assert W._honest("It offers a quiet and low-pressure environment.") == "It offers a low-pressure environment."
+
+
+def test_an_evening_dinner_by_the_beach_beats_a_far_cafe_that_ends_later(no_google):
+    # Kottuvally at 5:38 PM (2026-12-24): beach at sunset, then a café 19 km of road away,
+    # ending 8:10 PM. The dinner by the beach ended 8:05 PM, so it was turned down.
+    beach = place("P1", "Kuzhupilly beach", 5, types=("beach",), rating=4.5, reviews=1259)
+    far = food("P2", "GRILLO", -9, reviews=290)
+    near = food("P3", "Dessi Dumplings", 5.4, types=("cafe",), rating=4.2, reviews=73)
+    other = food("P4", "Lilliput", 5.8, rating=4.3, reviews=3702)
+    r = research([beach, far, near, other])
+    r.now, r.until = datetime(2026, 12, 22, 17, 38), datetime(2026, 12, 22, 22, 38)
+    stops = [(beach, 45), (far, 35)]
+    pts = R._points(stops, (10.11, 76.35), r)
+    legs = [R.estimate_leg(a, b) for a, b in zip(pts, pts[1:])]
+    times, bad = R.schedule(stops, legs, r)
+    assert bad is None
+    got, legs2, times2, moved = asyncio.run(W.place_food(stops, legs, times, r, (10.11, 76.35), "k", "Sad", "Hidden Gems"))
+    assert W._end(times2, legs2, r) < W._end(times, legs, r)          # ends earlier, without the long drive
+    assert moved in (near, other) and [p for p, _ in got] == [beach, moved] and W._is_dinner(times2[-1])
+
+
+def test_a_far_food_stop_is_still_swapped_after_two_dinner_tries(monkeypatch, no_google):
+    beach = place("P1", "Beach", 5, types=("beach",))
+    far = food("P2", "Far", -9)
+    a, b = food("P3", "Cafe A", 5.4), food("P4", "Cafe B", 5.6)
+    r = research([beach, far, a, b])
+    r.now, r.until = datetime(2026, 12, 22, 17, 38), datetime(2026, 12, 22, 22, 38)
+    stops = [(beach, 45), (far, 35)]
+    pts = R._points(stops, (10.11, 76.35), r)
+    legs = [R.estimate_leg(x, y) for x, y in zip(pts, pts[1:])]
+    times, _ = R.schedule(stops, legs, r)
+    calls = []
+
+    async def road(points, key, drive=False):
+        calls.append(1)
+        out = [R.estimate_leg(x, y) for x, y in zip(points, points[1:])]
+        if len(calls) <= 2:          # both dinner tries are too slow on the real road
+            out = [{**leg, "min": 400} for leg in out]
+        return out
+    monkeypatch.setattr(R, "route_legs", road)
+    got, _, _, moved = asyncio.run(W.place_food(stops, legs, times, r, (10.11, 76.35), "k", "Sad", "Hidden Gems"))
+    assert len(calls) == 3 and moved in (a, b) and far not in [p for p, _ in got]
